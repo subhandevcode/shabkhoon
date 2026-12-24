@@ -23,9 +23,9 @@ const jobs = {}; let busy = 0; const queue = []; const enter = () => busy < 3 ? 
 export function texture(name, { srgb = true, rep = true, mip = true, file, keep = false } = {}) {
   if (jobs[name]) return jobs[name]; prog.add();
   return jobs[name] = (async () => { // download freely, but unpack only three pictures at a time: unpacked they are about a hundred times bigger
-    const b = await (await grab('tex/' + (file || name))).blob(); await enter(); try {
+    const small = state.div > 1 && !keep, b = await (await grab((small ? 'tex/half/' : 'tex/') + (file || name))).blob(); await enter(); try { // lighter settings fetch the half-size set: a quarter of the data to download and unpack
       const how = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }; let im = await createImageBitmap(b, { ...how, imageOrientation: 'flipY' });
-      const d = keep ? 1 : state.div; if (d > 1 && im.width > 256) { const w = Math.max(256, im.width / d), h = Math.max(4, im.height * w / im.width); const s = await createImageBitmap(im, { ...how, resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }).catch(() => null); if (s) { im.close?.(); im = s; } }
+      const d = small ? state.div / 2 : 1; if (d > 1 && im.width > 256) { const w = Math.max(256, im.width / d), h = Math.max(4, im.height * w / im.width); const s = await createImageBitmap(im, { ...how, resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }).catch(() => null); if (s) { im.close?.(); im = s; } }
       const t = new THREE.Texture(im); t.flipY = false; t.premultiplyAlpha = false; t.unpackAlignment = 4; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = rep ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; t.generateMipmaps = mip; t.minFilter = mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = mip ? state.aniso : 1; t.needsUpdate = true; tex[name] = t;
       if (state.upload) { await state.upload(t); im.close?.(); } prog.hit(); return t;
     } finally { leave(); }

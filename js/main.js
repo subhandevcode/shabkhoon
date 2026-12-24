@@ -40,8 +40,8 @@ class Game {
     if (TIERS[S.q]) return S.q; const t = chooseTier(this.chip, matchMedia('(pointer:coarse)').matches, navigator.deviceMemory || 8); return ORDER[min(ORDER.indexOf(t), S.cap ? ORDER.indexOf(S.cap) : 9)];
   }
   lower(from) { const S = this.save; S.cap = ORDER[max(0, ORDER.indexOf(from) - 1)]; S.q = 'auto'; S.falls = (S.falls || 0) + 1; S.at = this.step; S.tell = true; this.store(); }
-  guard(on) { this.guarded = on; try { on ? this.mark('files') : localStorage.removeItem('shabkhoon-run'); } catch { } }
-  mark(s) { this.step = s; performance.mark('sk ' + s); if (this.guarded) try { localStorage.setItem('shabkhoon-run', JSON.stringify({ t: this.gfx.tier, s })); } catch { } } // a flight recorder: if the page dies, the next visit knows where
+  guard(on) { this.guarded = on; try { on ? this.trace('files') : localStorage.removeItem('shabkhoon-run'); } catch { } }
+  trace(s) { this.step = s; performance.mark('sk ' + s); if (this.guarded) try { localStorage.setItem('shabkhoon-run', JSON.stringify({ t: this.gfx.tier, s })); } catch { } } // a flight recorder: if the page dies, the next visit knows where
   gone() { // the graphics chip gave up: come back by itself with lighter graphics, but not forever
     if (this.leaving || this.lostIt) return; this.lostIt = true; this.state = 'lost'; unlock(); A.hush(); const weak = this.gfx.tier === 'low' && (this.save.falls || 0) > 2; this.lower(this.gfx.tier); this.guard(false); const at = `${this.step} | ${this.chip}`; if (weak) return help('heavy', at); help('wait', at); this.leaving = true; comeBack();
   }
@@ -59,14 +59,14 @@ class Game {
   async programs(cb) {
     const G = this.gfx; if (this.ready) return cb?.(1); const b = new Body(this, 'zoya', { gun: 'barq' }), p = new Player(this, [0, 50, 0]), bm = this.beam(), bx = new THREE.BoxGeometry(.1, .1, .1), extra = new THREE.Group(); this.makeLasers(); for (const d of [{ CUBE: 1, FLATN: 1 }, { FLATN: 1 }, { CUBE: 1, METAL: 1 }]) extra.add(new THREE.Mesh(bx, G.mat(d)));
     this.models = [b, p, extra]; // kept, so that their programs stay loaded
-    await G.compile([G.scene, G.first1, G.vm, G.trans, extra, { traverse: f => G.dcast.forEach(f) }], cb, s => this.mark(s)); G.trans.remove(bm); G.vm.remove(p.vm); G.scene.remove(b.root, b.gun); G.dcast = G.dcast.filter(o => o !== b.sm && !b.gs.includes(o)); this.ready = true;
+    await G.compile([G.scene, G.first1, G.vm, G.trans, extra, { traverse: f => G.dcast.forEach(f) }], cb, s => this.trace(s)); G.trans.remove(bm); G.vm.remove(p.vm); G.scene.remove(b.root, b.gun); G.dcast = G.dcast.filter(o => o !== b.sm && !b.gs.includes(o)); this.ready = true;
   }
   async enter(w, kind, cb) {
-    const G = this.gfx, s = SKY[kind]; G.setSky({ ...s, tex: w.T.sky, lm: w.T.lm }); G.U.eK.value = 1; this.mark('sky'); await G.settle(); await this.programs(k => cb?.(k * .6)); this.mark('sun shadow'); await G.staticShadow(w.static, new THREE.Box3(V(-40, -1, -68), V(42, 14, 73)), k => cb?.(.6 + k * .32));
+    const G = this.gfx, s = SKY[kind]; G.setSky({ ...s, tex: w.T.sky, lm: w.T.lm }); G.U.eK.value = 1; this.trace('sky'); await G.settle(); await this.programs(k => cb?.(k * .6)); this.trace('sun shadow'); await G.staticShadow(w.static, new THREE.Box3(V(-40, -1, -68), V(42, 14, 73)), k => cb?.(.6 + k * .32));
     w.lightDyn(); w.navSeed = [[6, -10], [6, -30], [6, -55], [22, -44]]; for (const [x, z, h] of [[4.97, 27.3, 2.3], [4.97, 17.1, 1.62], [-4.97, 38.7, 2.1]]) w.addBox({ x, z, hx: .54, hz: h, c: 1, s: 0, y0: 3.36, y1: 3.5, surf: 'stone', on: true });
     this.gateBox = w.addBox({ x: 8, z: -6.2, hx: 3, hz: .1, c: 1, s: 0, y0: 0, y1: 3, surf: 'metal', on: true }); this.doorBox = w.addBox({ x: 23.43, z: -41.05, hx: .53, hz: .08, c: 1, s: 0, y0: 0, y1: 2.1, surf: 'wood', on: true }); this.rearBox = w.addBox({ x: 5.5, z: -64, hx: 3.5, hz: .1, c: 1, s: 0, y0: 0, y1: 3, surf: 'metal', on: true }); w.buildNav(); this.ui.plan(w); this.fires?.forEach(e => { e.dead = true; }); this.fires = [];
     if (kind === 'day') { const smoke = (x, y, z, k) => this.fires.push(this.fx.emitter(V(x, y, z), .55, e => this.fx.s.add({ p: e.p.clone().add(V(rnd(-1, 1), 0, rnd(-1, 1))), v: V(rnd(1, 2.2), rnd(2.2, 3.4), rnd(-.4, .4)), life: 13, s: 3 * k, s1: 15 * k, a: .30, c: [.055, .052, .05], cell: rnd(4) | 0, w: rnd(-.1, .1), fi: .12, fo: 1.3 }))); smoke(-34, 9, -84, 1); smoke(58, 6, -52, .8); }
-    const c = G.cam; for (const [z, t] of [[52, 20], [-22, -46]]) { this.mark('picture ' + z); c.position.set(4, 1.7, z); c.lookAt(4, 1.7, t); G.dynShadow(V(0, 0, z - 9)); G.render(.016, {}); await G.settle(); } G.first = true; this.mark('playing'); cb?.(1);
+    const c = G.cam; for (const [z, t] of [[52, 20], [-22, -46]]) { this.trace('picture ' + z); c.position.set(4, 1.7, z); c.lookAt(4, 1.7, t); G.dynShadow(V(0, 0, z - 9)); G.render(.016, {}); await G.settle(); } G.first = true; this.trace('playing'); cb?.(1);
   }
   async loadWorld(kind) {
     if (this.world.kind === kind) return; const l = $('#load'); l.style.opacity = 1; l.classList.add('on'); $('#begin').hidden = true; this._p = 0; this.bar(4); $('#tip').textContent = this.ui.L(pick(TIPS)); l.style.backgroundImage = `url(tex/${kind === 'night' ? 'key2' : 'key'}.jpg)`; await new Promise(r => setTimeout(r, 60)); this.hold = true; this.guard(true); this.calmT = 0;

@@ -18,8 +18,8 @@ export class World {
     const W = this.W = await files[0], need = new Set(['dirt']); for (const c of W.m.chunks) need.add(c.m); for (const d of Object.values(W.m.dyn)) for (const m of Object.keys(d.s)) need.add(m);
     for (const m of need) if (!(m in PLAIN) && !['glass', 'dglass', 'skyl', 'lamp', 'lampn', 'decal', 'decalm', 'sign', 'sign2', 'sign3'].includes(m)) { get(m + '_a', `w_${m}_a.webp`); get(m + '_n', `w_${m}_n.jpg`, { srgb: false }); }
     const P = this.P = await files[1]; for (let i = 0; i < P.m.sheets; i++) { get(`pa_${i}_a`, `pa_${i}_a.webp`, { rep: false }); get(`pa_${i}_n`, `pa_${i}_n.jpg`, { srgb: false, rep: false }); }
-    this.L = await files[2]; const S = await files[3]; this.S = S && { ...S, at: new Map(S.names.map((n, i) => [n, i])), cells: Object.fromEntries(Object.entries(S.cells).map(([k, b]) => [k, Uint8Array.from(atob(b), c => c.charCodeAt(0))])) }; this.g.mark?.('map read');
-    await Promise.all(jobs); this.T = T; this.g.mark?.('map pictures'); await new Promise(r => setTimeout(r, 0)); this.root = new THREE.Group(); this.root.matrixAutoUpdate = false; G.scene.add(this.root); this.troot = new THREE.Group(); G.trans.add(this.troot); this.build(); this.g.mark?.('map built'); this.collide(W.m.boxes); this.lamps = W.m.lamps; return this;
+    this.L = await files[2]; const S = await files[3]; this.S = S && { ...S, at: new Map(S.names.map((n, i) => [n, i])), cells: Object.fromEntries(Object.entries(S.cells).map(([k, b]) => [k, Uint8Array.from(atob(b), c => c.charCodeAt(0))])) }; this.g.trace?.('map read');
+    await Promise.all(jobs); this.T = T; this.g.trace?.('map pictures'); await new Promise(r => setTimeout(r, 0)); this.root = new THREE.Group(); this.root.matrixAutoUpdate = false; G.scene.add(this.root); this.troot = new THREE.Group(); G.trans.add(this.troot); this.build(); this.g.trace?.('map built'); this.collide(W.m.boxes); this.lamps = W.m.lamps; return this;
   }
   mats(m, lay) { // one material per surface and light source
     const G = this.g.gfx, k = m + lay; if ((this._m ||= {})[k]) return this._m[k]; const T = this.T, d = { TINT: 1, WORLDN: 1, [lay === 'lm' ? 'LM' : 'VL']: 1 }, u = {}; let o = {};

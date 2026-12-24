@@ -118,7 +118,7 @@ vec3 env(vec3 r, float ro){ vec2 u=vec2(atan(r.z,r.x)*.15915494+.5,asin(clamp(r.
 vec3 fog(vec3 c, vec3 w){ vec3 d=w-eye; float l=length(d); d/=l; float t=d.y*fogP.z, od=fogP.x*l+fogP.y*exp(-max(eye.y,0.)*fogP.z)*(abs(t)>1e-4?(1.-exp(-l*t))/t:l), s=max(dot(d,sunD),0.); s*=s; s*=s*s; float a=s*.55; s*=s; return mix(c,fogC+fogS*(a+s*s*s*.8),(1.-exp(-od))*fogP.w); }
 vec3 shade(vec3 alb, vec3 N0, vec3 N, float ro, float mt, vec3 E, vec3 w, float em){
   vec3 V=normalize(eye-w), F0=mix(vec3(.04),alb,mt), dc=alb*(1.-mt), c=dc*E; float nv=max(dot(N,V),.02), a=max(ro*ro,.012), a2=a*a, fr=1.-nv; fr*=fr*fr*fr*fr; vec3 Fe=F0+(max(vec3(1.-ro),F0)-F0)*fr;
-  if(ro<.5||mt>.1){ float occ=min(1.,lum(E)/eSky); c+=env(reflect(-V,N),ro)*envK*Fe*(occ*(1.-ro*.35)); } else c+=E*Fe*.7;
+  vec3 sp=E*Fe*.7; float mk=mt>.1?1.:smoothstep(.64,.42,ro); if(mk>0.) sp=mix(sp,env(reflect(-V,N),ro)*envK*Fe*(min(1.,lum(E)/eSky)*(1.-ro*.35)),mk); c+=sp;
   float nl=dot(N,sunD), g0=dot(N0,sunD); if(nl>0.&&g0>-.05){ float s=shadow(w,N0,max(g0,0.))*smoothstep(-.05,.12,g0); if(s>0.){ vec3 H=normalize(V+sunD); float nh=max(dot(N,H),0.), vh=max(dot(V,H),.32), d=nh*nh*(a2-1.)+1.; c+=sunC*nl*s*(dc+F0*min(a2/(4.*d*d*vh*vh*(ro+.5)),40.)); } }
   for(int i=0;i<NL;i++){ if(plP[i].w<=0.) continue;
   #ifdef VIEWMODEL
