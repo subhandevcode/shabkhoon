@@ -35,6 +35,16 @@ precision highp float; precision highp sampler2DShadow;
 float lum(vec3 c){ return dot(c,vec3(.2126,.7152,.0722)); }
 float ign(vec2 p){ return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715)))); }`;
 
+// A shadow lookup that never needs to know its neighbours. On Windows textureLod would become an instruction that Direct3D
+// allows only outside loops and only in the fragment stage, so there it is written another way.
+export const SHADOW = `
+#ifdef D3D
+#define SH(s,p) textureGrad(s,p,vec2(0.),vec2(0.))
+#else
+#define SH(s,p) textureLod(s,p,0.)
+#endif
+`;
+
 const VERT = `
 in vec3 position; in vec3 normal; in vec2 uv;
 uniform mat4 modelMatrix, viewMatrix, projectionMatrix;
@@ -87,12 +97,7 @@ export const LIGHT = `
 uniform sampler2DShadow sS, sD; uniform mat4 mS, mD; uniform vec3 sunD, sunC, eye; uniform sampler2D tEnv; uniform vec2 shPx; uniform float envK, eSky;
 uniform vec4 plP[4]; uniform vec3 plC[4]; uniform vec4 plD[4]; uniform vec3 fogC, fogS; uniform vec4 fogP; uniform vec2 lg; uniform float eK;
 vec3 unlog(vec3 c){ c=clamp(c,0.,1.); return (exp2(c*(lg.y-lg.x)+lg.x)-exp2(lg.x))*eK; }
-#ifdef D3D
-#define SH(s,p) textureGrad(s,p,vec2(0.),vec2(0.))
-#else
-#define SH(s,p) textureLod(s,p,0.)
-#endif
-float shadow(vec3 w, vec3 n, float nl){
+${SHADOW}float shadow(vec3 w, vec3 n, float nl){
   vec3 q=w+n*(.018+.05*(1.-nl)); vec4 a=mS*vec4(q,1.); vec3 p=a.xyz; float s=0.;
   #ifdef SOFT
     vec2 o=shPx*1.15; float r=ign(gl_FragCoord.xy)*6.283; vec2 c=vec2(cos(r),sin(r)); mat2 R=mat2(c.x,c.y,-c.y,c.x);
@@ -228,7 +233,7 @@ export class Gfx {
     const f = `${COMMON} uniform sampler2D tS; uniform vec3 sunD, gC, gS, gnd; uniform float K, stars; in vec2 q; out vec4 o0; uniform mat4 iVP; uniform vec3 eye; uniform float mode;
       void main(){ vec3 d; if(mode>.5){ float a=(q.x-.5)*6.2831853, e=(q.y-.5)*PI; d=vec3(cos(e)*cos(a),sin(e),cos(e)*sin(a)); } else { vec4 p=iVP*vec4(q*2.-1.,1.,1.); d=normalize(p.xyz/p.w-eye); }
         vec2 u=vec2(atan(d.z,d.x)*.15915494+.5,asin(clamp(d.y,-1.,1.))*.31830989+.5); vec3 c=textureLod(tS,vec2(u.x,max(u.y,.502)),0.).rgb; c=c*c*K; float s=max(dot(d,sunD),0.); c+=gS*(pow(s,18.)*.10+pow(s,120.)*.5+pow(s,2200.)*14.)*(mode>.5?.6:1.); c=mix(c,gnd,smoothstep(.0,-.10,d.y)); o0=vec4(c,1.); }`;
-    this.skyM = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthWrite: false, depthTest: true, depthFunc: THREE.LessEqualDepth, vertexShader: 'out vec2 q; void main(){ q=position.xy*.5+.5; gl_Position=vec4(position.xy,1.,1.); }', fragmentShader: f, uniforms: { tS: { value: s.tex }, sunD: this.U.sunD, gC: this.U.fogC, gS: { value: V3(...s.glow) }, gnd: { value: V3(...s.gnd) }, K: { value: s.K }, stars: { value: 0 }, iVP: { value: new THREE.Matrix4() }, eye: this.U.eye, mode: { value: 1 } } });
+    this.skyM = new THREE.ShaderMaterial({ name: 'sky', glslVersion: THREE.GLSL3, depthWrite: false, depthTest: true, depthFunc: THREE.LessEqualDepth, vertexShader: 'out vec2 q; void main(){ q=position.xy*.5+.5; gl_Position=vec4(position.xy,1.,1.); }', fragmentShader: f, uniforms: { tS: { value: s.tex }, sunD: this.U.sunD, gC: this.U.fogC, gS: { value: V3(...s.glow) }, gnd: { value: V3(...s.gnd) }, K: { value: s.K }, stars: { value: 0 }, iVP: { value: new THREE.Matrix4() }, eye: this.U.eye, mode: { value: 1 } } });
     this.pass(this.skyM, this.tEnv); this.skyM.uniforms.mode.value = 0; this.skyMesh ||= new THREE.Mesh(this.quad.geometry); this.skyMesh.material = this.skyM; this.skyMesh.frustumCulled = false; this.skyMesh.renderOrder = 50; this.scene.add(this.skyMesh); this.expT = s.exp; this.grade = s.grade;
   }
   depthOverride(skin) { const k = skin ? 's' : 'n'; return this.depthMat[k] ||= skin; }
@@ -259,17 +264,17 @@ export class Gfx {
   // Give the graphics chip time to finish what it was sent. A browser kills a page whose single job runs for too long.
   async settle() { const gl = this.r.getContext(), f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); for (let i = 0; f && i < 900; i++) { await new Promise(r => setTimeout(r, i < 4 ? 1 : 8)); if (gl.isContextLost()) throw new Error('context lost'); if (gl.clientWaitSync(f, 0, 0) !== gl.TIMEOUT_EXPIRED) break; } if (f) gl.deleteSync(f); }
   async upload(t) { this.r.initTexture(t); await this.settle(); }
-  async compile(scenes, cb) {
-    const seen = new Map(), add = (o, s) => { for (const m of [o.material].flat()) if (m?.isShaderMaterial) { const k = m.vertexShader.length + '|' + m.fragmentShader.length + '|' + JSON.stringify(m.defines) + m.side + m.transparent; if (!seen.has(k)) seen.set(k, [m, o, s]); } };
+  async compile(scenes, cb, mark) {
+    const seen = new Map(), add = (o, s) => { if (o.isPoints || o.isLine) return; for (const m of [o.material].flat()) if (m?.isShaderMaterial) { const k = m.vertexShader.length + '|' + m.fragmentShader.length + '|' + JSON.stringify(m.defines) + m.side + m.transparent; if (!seen.has(k)) seen.set(k, [m, o, s]); } };
     for (const s of scenes) s.traverse(o => add(o, s)); for (const m of [...Object.values(this.P), this.skyM, this.sMat ||= this.castMat(false)]) add({ material: m }, this.qs); const L = [...seen.values()]; let n = 0;
     const r = this.r, tiny = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), sc = new THREE.Scene(), dot = new THREE.Mesh(this.quad.geometry); dot.frustumCulled = false; sc.add(dot); for (const t of [this.rtS, this.rtD]) { r.setRenderTarget(t); r.clear(); }
     for (let i = 0; i < L.length; i += 3) { // first the browser's part of the work, then one tiny draw each, which is when the driver does its part
-      const part = L.slice(i, i + 3); await Promise.all(part.map(([m, o, s]) => { const h = o.isObject3D ? o : new THREE.Mesh(this.quad.geometry, m), old = h.material; h.material = m; const p = r.compileAsync(h, this.cam, s.isScene ? s : this.qs); h.material = old; return p; }));
+      const part = L.slice(i, i + 3); mark?.(`shaders ${i + 1}-${i + part.length} of ${L.length}: ${part.map(([m]) => m.name || Object.keys(m.defines || {}).filter(k => !/^(DSH|NL|D3D|SOFT)$/.test(k)).join('+') || 'plain').join(', ')}`); await Promise.all(part.map(([m, o, s]) => { const h = o.isObject3D ? o : new THREE.Mesh(this.quad.geometry, m), old = h.material; h.material = m; const p = r.compileAsync(h, this.cam, s.isScene ? s : this.qs); h.material = old; return p; }));
       r.setRenderTarget(tiny); for (const [m] of part) { dot.material = m; r.render(sc, this.cam); } r.setRenderTarget(null); n = min(L.length, i + 3); cb?.(n / L.length); await this.settle();
     } tiny.dispose(); return L.length;
   }
   pass(m, rt) { this.quad.material = m; this.r.setRenderTarget(rt); this.r.render(this.qs, this.quadCam); }
-  fs(f, u, o = {}) { return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, vertexShader: 'out vec2 q; void main(){ q=position.xy*.5+.5; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: COMMON + '\nin vec2 q; layout(location=0) out vec4 o0;\n' + f, uniforms: u, ...o }); }
+  fs(f, u, o = {}) { return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, vertexShader: 'out vec2 q; void main(){ q=position.xy*.5+.5; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: COMMON + '\nin vec2 q; layout(location=0) out vec4 o0;\n' + f, defines: this.d3d ? { D3D: 1 } : {}, uniforms: u, ...o }); }
 
   // ================= finishing =================
   buildPost() {
@@ -283,7 +288,7 @@ export class Gfx {
       ao: this.fs(DEP + `uniform vec2 px; uniform vec4 pr; vec3 vp(vec2 u){ float z=dz(u); return vec3((u*2.-1.)*pr.xy*z,-z); }
         void main(){ vec3 p=vp(q); float z=-p.z; if(z>45.){ o0=vec4(1.); return; } vec3 a=vp(q+vec2(px.x,0.))-p, b=p-vp(q-vec2(px.x,0.)), c=vp(q+vec2(0.,px.y))-p, d=p-vp(q-vec2(0.,px.y)); vec3 n=normalize(cross(abs(a.z)<abs(b.z)?a:b,abs(c.z)<abs(d.z)?c:d));
           float r=ign(gl_FragCoord.xy)*6.283, R=clamp(.55/z*pr.z,.004,.12), s=0.; for(int i=0;i<9;i++){ float f=(float(i)+.5)/9., t=r+float(i)*2.4; vec2 o=vec2(cos(t),sin(t)*pr.w)*R*sqrt(f); vec3 v=vp(q+o)-p; float l=dot(v,v); s+=max(dot(v,n)-.012*z*.1-.01,0.)/(l+.02)*smoothstep(.75,.2,sqrt(l)); } o0=vec4(clamp(1.-s*.17,0.,1.),z/60.,0.,1.); }`, { tD: n(), iP: n(), nf: { value: new THREE.Vector2() }, px: { value: new THREE.Vector2() }, pr: { value: new THREE.Vector4() } }),
-      vol: this.fs(DEP + `uniform sampler2DShadow sS; uniform mat4 mS, iVP; uniform vec3 eye, sunD, sunC; uniform float den, fr; void main(){ float z=dz(q); vec4 w=iVP*vec4(q*2.-1.,.5,1.); vec3 d=normalize(w.xyz/w.w-eye); vec3 f=-vec3(iVP[2][0],iVP[2][1],iVP[2][2]); float L=min(z*1.12,46.), st=L/float(VN), t=st*fract(ign(gl_FragCoord.xy)+fr), a=0.; for(int i=0;i<VN;i++){ vec3 p=eye+d*t; vec3 u=(mS*vec4(p,1.)).xyz; float s=texture(sS,u); a+=s*exp(-t*.035)*(1.+.8*exp(-max(p.y,0.)*.5)); t+=st; } float c=dot(d,sunD), g=.72, ph=(1.-g*g)/(4.*PI*pow(1.+g*g-2.*g*c,1.5))+.035; o0=vec4(sunC*a*st*ph*den,1.); }`.replace(/VN/g, String(max(1, T.vol))), { tD: n(), iP: n(), nf: { value: new THREE.Vector2() }, sS: this.U.sS, mS: this.U.mS, iVP: { value: new THREE.Matrix4() }, eye: this.U.eye, sunD: this.U.sunD, sunC: this.U.sunC, den: { value: .02 }, fr: { value: 0 } }),
+      vol: this.fs(DEP + `${SHADOW} uniform sampler2DShadow sS; uniform mat4 mS, iVP; uniform vec3 eye, sunD, sunC; uniform float den, fr; void main(){ float z=dz(q); vec4 w=iVP*vec4(q*2.-1.,.5,1.); vec3 d=normalize(w.xyz/w.w-eye); vec3 f=-vec3(iVP[2][0],iVP[2][1],iVP[2][2]); float L=min(z*1.12,46.), st=L/float(VN), t=st*fract(ign(gl_FragCoord.xy)+fr), a=0.; for(int i=0;i<VN;i++){ vec3 p=eye+d*t; vec3 u=(mS*vec4(p,1.)).xyz; float s=SH(sS,u); a+=s*exp(-t*.035)*(1.+.8*exp(-max(p.y,0.)*.5)); t+=st; } float c=dot(d,sunD), g=.72, ph=(1.-g*g)/(4.*PI*pow(1.+g*g-2.*g*c,1.5))+.035; o0=vec4(sunC*a*st*ph*den,1.); }`.replace(/VN/g, String(max(1, T.vol))), { tD: n(), iP: n(), nf: { value: new THREE.Vector2() }, sS: this.U.sS, mS: this.U.mS, iVP: { value: new THREE.Matrix4() }, eye: this.U.eye, sunD: this.U.sunD, sunC: this.U.sunC, den: { value: .02 }, fr: { value: 0 } }),
       blur: this.fs('uniform sampler2D t; uniform vec2 d; uniform float mode; void main(){ vec4 c=textureLod(t,q,0.); float w=1.; vec4 s=c; for(int i=-3;i<=3;i++){ if(i==0) continue; vec4 e=textureLod(t,q+d*float(i),0.); float k=exp(-float(i*i)*.12)*(mode>.5?1.:exp(-abs(e.g-c.g)*160.)); s+=e*k; w+=k; } o0=s/w; }', { t: n(), d: { value: new THREE.Vector2() }, mode: { value: 0 } }),
       final: this.fs(`#include <tonemapping_pars_fragment>
         uniform sampler2D t,tB,tV,tO,tX,tD; uniform vec2 px; uniform float time, ads, nvg, dmg, blackout, flash, slow, fxaa, bl, ex, hasV, hasO; uniform vec4 gr; uniform vec3 lift, gain; uniform sampler2D tM;
@@ -307,6 +312,7 @@ export class Gfx {
         { t: n(), tB: n(), tV: n(), tO: n(), tX: n(), tD: n(), tM: n(), px: { value: new THREE.Vector2() }, time: this.U.time, ads: { value: 0 }, nvg: { value: 0 }, dmg: { value: 0 }, blackout: { value: 0 }, flash: { value: 0 }, slow: { value: 0 }, fxaa: { value: T.ms ? 0 : 1 }, bl: { value: .016 }, ex: { value: 0 }, hasV: { value: 0 }, hasO: { value: 0 }, gr: { value: new THREE.Vector4(1.14, 1.16, .42, 0) }, lift: { value: V3(.0, .006, .016) }, gain: { value: V3(1.02, 1., .965) }, toneMappingExposure: { value: 1 } }),
       copy: this.fs('uniform sampler2D t; void main(){ o0=textureLod(t,q,0.); }', { t: n() }),
     };
+    for (const k in this.P) this.P[k].name = k;
     const one = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }; this.rtL = new THREE.WebGLRenderTarget(1, 1, one); this.rtX = [new THREE.WebGLRenderTarget(1, 1, one), new THREE.WebGLRenderTarget(1, 1, one)]; this.first = true;
   }
   resize(w, h) {

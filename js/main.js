@@ -10,7 +10,7 @@ import { Player } from './player.js';
 import { Unit } from './ai.js';
 import { M } from './missions.js';
 import { UI } from './ui.js';
-import { help, notice } from './help.js';
+import { help, comeBack } from './help.js';
 import * as A from './audio.js';
 import { inp, take, poll, initInput, initTouch, lock, unlock, resetTouch, useHeld, setUse } from './input.js';
 const { min, max, hypot, abs, sin, cos, PI, exp } = Math, $ = s => document.querySelector(s);
@@ -21,9 +21,11 @@ const SKY = {
 const DIFF = { easy: { dmg: .42, hp: .8, spread: 1.55, rest: 1.45, focus: -4, nade: 22, tokens: 2 }, normal: { dmg: .60, hp: 1, spread: 1.25, rest: 1.2, focus: 2, nade: 15, tokens: 3 }, hard: { dmg: 1.25, hp: 1.12, spread: .85, rest: .8, focus: 14, nade: 9, tokens: 4 } };
 const TIPS = [['Machine gun ke saamne se mat jao: pichli gali se us ki side par aao.', 'Never face the machine gun head-on: take the back lane to its side.'], ['Right click se nishana lo, goli seedhi jayegi.', 'Aim with right click and your shots fly straight.'], ['Daurte hue C dabao: slide karke aar mein pohancho.', 'Press C while sprinting to slide into cover.'], ['Laal drum par goli maaro jab dushman paas ho.', 'Shoot the red drums when enemies stand near them.'], ['Sar ka nishana zirah wale dushman ko bhi gira deta hai.', 'Headshots bring down even armoured enemies.']];
 
+const BUILD = 4; // a new build starts with a clean slate: failures of an older one say nothing about it
+
 class Game {
   constructor() {
-    this.save = { diff: 'normal', lang: 'ur', sens: 1, fov: 74, vm: .9, vmu: .55, sub: true }; try { Object.assign(this.save, JSON.parse(localStorage.getItem('shabkhoon') || '{}')); } catch { }
+    this.save = { diff: 'normal', lang: 'ur', sens: 1, fov: 74, vm: .9, vmu: .55, sub: true }; try { Object.assign(this.save, JSON.parse(localStorage.getItem('shabkhoon') || '{}')); } catch { } if (this.save.v !== BUILD) { const S = this.save; S.v = BUILD; delete S.cap; delete S.falls; delete S.tell; delete S.at; this.store(); try { localStorage.removeItem('shabkhoon-run'); } catch { } }
     this.state = 'load'; this.time = 0; this.ts = 1; this.foes = []; this.squad = []; this.actors = []; this.nades = []; this.uses = []; this.timers = []; this.fwd = V(0, 0, -1); this.sight = 70; this.nadeCD = 6; this.tok = new Set(); this.pathN = 0; this.diff = DIFF.normal; this.snd = A.play; this.fov = this.save.fov; this.st = { kills: 0, heads: 0, time: 0 }; this.lines = {}; this.fadeV = 1; this.fadeT = 1; this.saveOk = true;
     this.ui = new UI(this); this.ui.lang(this.save.lang); inp.sens = this.save.sens; inp.adsToggle = !!this.save.adsT;
     const cv = $('#c'), { gl, why } = openContext(cv); if (!gl) throw Object.assign(new Error(why || 'no context'), { off: true }); this.chip = chipName(gl);
@@ -33,13 +35,14 @@ class Game {
   store() { try { localStorage.setItem('shabkhoon', JSON.stringify(this.save)); } catch { } }
   // ---- picture quality: what the player picked, or what suits the graphics chip, and never above what failed before
   quality() {
-    const S = this.save, asked = new URLSearchParams(location.search).get('q'); if (TIERS[asked]) return asked; let last = null; try { last = JSON.parse(localStorage.getItem('shabkhoon-run')); } catch { } if (last && ORDER.includes(last.t)) this.lower(last.t); // the last visit ended without a goodbye
+    const S = this.save, asked = new URLSearchParams(location.search).get('q'); if (TIERS[asked]) return asked; let last = null; try { last = JSON.parse(localStorage.getItem('shabkhoon-run')); } catch { } if (last && ORDER.includes(last.t)) { this.step = last.s; this.lower(last.t); } // the last visit ended without a goodbye
     if (TIERS[S.q]) return S.q; const t = chooseTier(this.chip, matchMedia('(pointer:coarse)').matches, navigator.deviceMemory || 8); return ORDER[min(ORDER.indexOf(t), S.cap ? ORDER.indexOf(S.cap) : 9)];
   }
-  lower(from) { const S = this.save; S.cap = ORDER[max(0, ORDER.indexOf(from) - 1)]; S.q = 'auto'; S.falls = (S.falls || 0) + 1; S.tell = true; this.store(); }
-  guard(on) { try { on ? localStorage.setItem('shabkhoon-run', JSON.stringify({ t: this.gfx.tier })) : localStorage.removeItem('shabkhoon-run'); } catch { } }
+  lower(from) { const S = this.save; S.cap = ORDER[max(0, ORDER.indexOf(from) - 1)]; S.q = 'auto'; S.falls = (S.falls || 0) + 1; S.at = this.step; S.tell = true; this.store(); }
+  guard(on) { this.guarded = on; try { on ? this.mark('files') : localStorage.removeItem('shabkhoon-run'); } catch { } }
+  mark(s) { this.step = s; if (this.guarded) try { localStorage.setItem('shabkhoon-run', JSON.stringify({ t: this.gfx.tier, s })); } catch { } } // a flight recorder: if the page dies, the next visit knows where
   gone() { // the graphics chip gave up: come back by itself with lighter graphics, but not forever
-    if (this.leaving || this.lostIt) return; this.lostIt = true; this.state = 'lost'; unlock(); A.hush(); const weak = this.gfx.tier === 'low' && (this.save.falls || 0) > 2; this.lower(this.gfx.tier); this.guard(false); if (weak) return help('heavy', this.chip); notice('lighter'); this.leaving = true; setTimeout(() => location.reload(), 3200);
+    if (this.leaving || this.lostIt) return; this.lostIt = true; this.state = 'lost'; unlock(); A.hush(); const weak = this.gfx.tier === 'low' && (this.save.falls || 0) > 2; this.lower(this.gfx.tier); this.guard(false); const at = `${this.step} | ${this.chip}`; if (weak) return help('heavy', at); help('wait', at); this.leaving = true; comeBack();
   }
   get night() { return this.world?.kind === 'night'; }
   gunGeo(m, p) { return this.ars.geo(m, p); } get gunTex() { return this.ars.tex; }
@@ -55,14 +58,14 @@ class Game {
   async programs(cb) {
     const G = this.gfx; if (this.ready) return cb?.(1); const b = new Body(this, 'zoya', { gun: 'barq' }), p = new Player(this, [0, 50, 0]), bm = this.beam(), bx = new THREE.BoxGeometry(.1, .1, .1), extra = new THREE.Group(); this.makeLasers(); for (const d of [{ CUBE: 1, FLATN: 1 }, { FLATN: 1 }, { CUBE: 1, METAL: 1 }]) extra.add(new THREE.Mesh(bx, G.mat(d)));
     this.models = [b, p, extra]; // kept, so that their programs stay loaded
-    await G.compile([G.scene, G.vm, G.trans, extra, { traverse: f => G.dcast.forEach(f) }], cb); G.trans.remove(bm); G.vm.remove(p.vm); G.scene.remove(b.root, b.gun); G.dcast = G.dcast.filter(o => o !== b.sm && !b.gs.includes(o)); this.ready = true;
+    await G.compile([G.scene, G.vm, G.trans, extra, { traverse: f => G.dcast.forEach(f) }], cb, s => this.mark(s)); G.trans.remove(bm); G.vm.remove(p.vm); G.scene.remove(b.root, b.gun); G.dcast = G.dcast.filter(o => o !== b.sm && !b.gs.includes(o)); this.ready = true;
   }
   async enter(w, kind, cb) {
-    const G = this.gfx, s = SKY[kind]; G.setSky({ ...s, tex: w.T.sky, lm: w.T.lm }); G.U.eK.value = 1; await G.settle(); await this.programs(k => cb?.(k * .6)); await G.staticShadow(w.static, new THREE.Box3(V(-40, -1, -68), V(42, 14, 73)), k => cb?.(.6 + k * .32));
+    const G = this.gfx, s = SKY[kind]; G.setSky({ ...s, tex: w.T.sky, lm: w.T.lm }); G.U.eK.value = 1; this.mark('sky'); await G.settle(); await this.programs(k => cb?.(k * .6)); this.mark('sun shadow'); await G.staticShadow(w.static, new THREE.Box3(V(-40, -1, -68), V(42, 14, 73)), k => cb?.(.6 + k * .32));
     w.lightDyn(); w.navSeed = [[6, -10], [6, -30], [6, -55], [22, -44]]; for (const [x, z, h] of [[4.97, 27.3, 2.3], [4.97, 17.1, 1.62], [-4.97, 38.7, 2.1]]) w.addBox({ x, z, hx: .54, hz: h, c: 1, s: 0, y0: 3.36, y1: 3.5, surf: 'stone', on: true });
     this.gateBox = w.addBox({ x: 8, z: -6.2, hx: 3, hz: .1, c: 1, s: 0, y0: 0, y1: 3, surf: 'metal', on: true }); this.doorBox = w.addBox({ x: 23.43, z: -41.05, hx: .53, hz: .08, c: 1, s: 0, y0: 0, y1: 2.1, surf: 'wood', on: true }); this.rearBox = w.addBox({ x: 5.5, z: -64, hx: 3.5, hz: .1, c: 1, s: 0, y0: 0, y1: 3, surf: 'metal', on: true }); w.buildNav(); this.ui.plan(w); this.fires?.forEach(e => { e.dead = true; }); this.fires = [];
     if (kind === 'day') { const smoke = (x, y, z, k) => this.fires.push(this.fx.emitter(V(x, y, z), .55, e => this.fx.s.add({ p: e.p.clone().add(V(rnd(-1, 1), 0, rnd(-1, 1))), v: V(rnd(1, 2.2), rnd(2.2, 3.4), rnd(-.4, .4)), life: 13, s: 3 * k, s1: 15 * k, a: .30, c: [.055, .052, .05], cell: rnd(4) | 0, w: rnd(-.1, .1), fi: .12, fo: 1.3 }))); smoke(-34, 9, -84, 1); smoke(58, 6, -52, .8); }
-    const c = G.cam; for (const [z, t] of [[52, 20], [-22, -46]]) { c.position.set(4, 1.7, z); c.lookAt(4, 1.7, t); G.dynShadow(V(0, 0, z - 9)); G.render(.016, {}); await G.settle(); } G.first = true; cb?.(1);
+    const c = G.cam; for (const [z, t] of [[52, 20], [-22, -46]]) { this.mark('picture ' + z); c.position.set(4, 1.7, z); c.lookAt(4, 1.7, t); G.dynShadow(V(0, 0, z - 9)); G.render(.016, {}); await G.settle(); } G.first = true; this.mark('playing'); cb?.(1);
   }
   async loadWorld(kind) {
     if (this.world.kind === kind) return; const l = $('#load'); l.style.opacity = 1; l.classList.add('on'); $('#begin').hidden = true; this._p = 0; this.bar(4); $('#tip').textContent = this.ui.L(pick(TIPS)); l.style.backgroundImage = `url(tex/${kind === 'night' ? 'key2' : 'key'}.jpg)`; await new Promise(r => setTimeout(r, 60)); this.hold = true; this.guard(true); this.calmT = 0;
@@ -132,7 +135,7 @@ class Game {
     this.lz.forEach((x, i) => { const u = i ? this.squad[i - 1] : P; x.visible = !!on && !!u && !u.dead && (i ? !u.k.civ && u.b.raise > .4 : !P.reload && P.swapT <= 0 && P.sprintK < .3 && P.gun.k === 'barq'); if (!x.visible) return; const o = i ? u.b.muz : P.muzzle(), d = i ? V(sin(u.b.ay) * cos(u.b.ap), sin(u.b.ap), cos(u.b.ay) * cos(u.b.ap)) : P.forward(); let e = i ? null : P.eye; const h = this.world.ray(e || o, d, 60, 1), end = (e || o).clone().addScaledVector(d, h ? h.t : 60); x.position.copy(o); const L = end.distanceTo(o); x.scale.set(1, 1, L); x.lookAt(end); if (h) this.fx.s.add({ p: end.addScaledVector(d, -.04), v: V(), life: .02, s: .05 + L * .0016, a: 1, c: [1.6, 3, 1.9], cell: 8, add: 1, fo: 0 }); }); this.lz[0].material.uniforms.k.value = this.genOff ? .5 : 1;
   }
   // ================= the clock =================
-  loop(t) { if (window.__manual) return; requestAnimationFrame(q => this.loop(q)); if (this.hold || this.lostIt) { this.lt = t; return; } const dt = min(.05, max(.001, (t - this.lt) / 1000)); this.lt = t; this.frame(dt); this.auto(t); if ((this.calmT = (this.calmT || 0) + dt) > 6 && !this.safeRun) { this.safeRun = true; this.guard(false); } }
+  loop(t) { if (window.__manual) return; requestAnimationFrame(q => this.loop(q)); if (this.hold || this.lostIt) { this.lt = t; return; } const dt = min(.05, max(.001, (t - this.lt) / 1000)); this.lt = t; this.frame(dt); this.auto(t); if ((this.calmT = (this.calmT || 0) + dt) > 6 && !this.safeRun) { this.safeRun = true; this.guard(false); if (this.save.falls) { this.save.falls = 0; this.store(); } } }
   auto(t) { // keep the picture smooth: lower the resolution a little when the graphics chip falls behind
     this.fa = lerp(this.fa || 16, this.rawDt || 16, .05); const d = t - (this.pt || t); this.pt = t; this.rawDt = min(80, d); if (t < (this.nq || 4000) || this.state === 'load') return; const G = this.gfx; if (this.fa > 23 && G.scale > .5) { G.scale = max(.5, G.scale * .86); G.resize(innerWidth, innerHeight); this.nq = t + 2600; this.fa = 17; } else if (this.fa < 13 && G.scale < 1) { G.scale = min(1, G.scale * 1.1); G.resize(innerWidth, innerHeight); this.nq = t + 9000; } else this.nq = t + 600; }
   frame(dt) {
@@ -153,5 +156,8 @@ class Game {
   cineCam(dt) { const k = this.cine, c = this.gfx.cam; k.t += dt; const a = V(...k.from), b = V(...k.to), s = k.t * .16; c.position.copy(a).add(V(sin(s) * .8, s * .25, cos(s) * .4)); if (this.player.shake > .01) { c.position.x += rnd(-1, 1) * this.player.shake * .03; c.position.y += rnd(-1, 1) * this.player.shake * .03; } c.lookAt(b); c.fov = 58; c.updateMatrixWorld(true); this.player.vm.traverse?.(() => { }); for (const r of Object.values(this.player.rigs)) r.root.visible = false; this.player.nh.visible = false; }
   render(dt) { const P = this.player; for (const o of this.gfx.dcast) o.onBeforeShadowSync?.(); const st = P && this.state !== 'menu' ? { ads: this.cine ? 0 : P.ads * (P.gun.scope ? 0 : 1), nvg: this.cine ? 0 : P.nvg, dmg: this.cine ? 0 : clamp(1 - P.hp / 62) * .85, slow: this.ts < .8 ? 1 : 0, blackout: 0 } : {}; if (window.__stats) st.stats = 1; if (P && P.nvg > .5) st.ex = 2.3; this.gfx.render(dt, st); }
 }
-const broke = e => { console.error(e); const g = window.game; if (g?.lostIt || /context lost/.test(e.message)) return g?.gone(); g?.guard?.(false); help(e.off ? 'off' : 'load', e.message + (g?.chip ? ' | ' + g.chip : '')); };
+const broke = e => {
+  console.error(e); const g = window.game; if (g?.lostIt || /context lost/.test(e.message)) return g?.gone(); g?.guard?.(false); let at = ''; try { at = JSON.parse(localStorage.getItem('shabkhoon') || '{}').at || ''; } catch { }
+  help(!e.off ? 'load' : /block|lost/i.test(e.message) ? 'wait' : 'off', [e.message, at, g?.chip].filter(Boolean).join(' | ')); if (e.off) comeBack(5000);
+};
 try { const g = window.game = new Game(); g.boot().catch(broke); } catch (e) { broke(e); }
