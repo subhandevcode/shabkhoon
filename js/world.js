@@ -1,7 +1,7 @@
 // world.js: the place itself. Meshes, baked light, collision, sight lines and the walking grid.
 import * as THREE from 'three';
 import { pack, geo, texture, json } from './assets.js';
-import { join } from './batch.js';
+import { join, skeleton } from './batch.js';
 const { sin, cos, abs, max, min, floor, hypot, PI, sqrt } = Math;
 export const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), clamp = (x, a = 0, b = 1) => max(a, min(b, x)), lerp = (a, b, t) => a + (b - a) * t, damp = (a, b, k, dt) => lerp(a, b, 1 - Math.exp(-k * dt)), smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); }, rnd = (a = 1, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a), pick = a => a[Math.random() * a.length | 0];
 const PLAIN = { iron: [.10, .085, .075, .62, .4], wire: [.018, .018, .02, .6, 0], pvc: [.46, .45, .42, .55, 0], plast: [1, 1, 1, .42, 0], paint: [1, 1, 1, .5, 0], rubber: [.022, .021, .02, .85, 0], cotton: [.74, .71, .63, .98, 0], dark: [.012, .011, .010, .95, 0] };
@@ -12,12 +12,14 @@ export const CELL = 13; // props are grouped per 13 m square, so that whole squa
 export class World {
   constructor(g) { this.g = g; this.boxes = []; this.static = []; this.dyn = {}; this.amb = Array.from({ length: 6 }, () => V()); }
   async load(kind) {
-    this.kind = kind; const G = this.g.gfx; const [W, L, P] = await Promise.all([pack('world'), pack('light_' + kind), pack('props')]); this.W = W; this.L = L; this.P = P; const need = new Set(); for (const c of W.m.chunks) need.add(c.m); for (const d of Object.values(W.m.dyn)) for (const m of Object.keys(d.s)) need.add(m);
-    const T = {}, jobs = [], get = (k, f, o) => jobs.push(texture(f, o).then(t => T[k] = t)); const night = kind === 'night';
-    for (const m of [...need, 'dirt']) if (!(m in PLAIN) && !['glass', 'dglass', 'skyl', 'lamp', 'lampn', 'decal', 'decalm', 'sign', 'sign2', 'sign3'].includes(m)) { get(m + '_a', `w_${m}_a.webp`); get(m + '_n', `w_${m}_n.jpg`, { srgb: false }); }
-    for (let i = 0; i < P.m.sheets; i++) { get(`pa_${i}_a`, `pa_${i}_a.webp`, { rep: false }); get(`pa_${i}_n`, `pa_${i}_n.jpg`, { srgb: false, rep: false }); }
+    // everything is asked for as early as possible, so that the connection and all processor cores have work from the first moment
+    this.kind = kind; const G = this.g.gfx, night = kind === 'night', files = [pack('world'), pack('props'), pack('light_' + kind), json('pvs').catch(() => null)], T = {}, jobs = [], get = (k, f, o) => jobs.push(texture(f, o).then(t => T[k] = t));
     for (const [k, f] of [['decal', 'decal.webp'], ['sign', 'sign.jpg'], ['sign2', 'mill.webp'], ['sign3', 'plan.jpg'], ['decalm', 'cont.webp']]) get(k + '_a', f, { rep: false }); get('lm', `lm_${kind}.webp`, { srgb: false, rep: false, mip: false, keep: true }); get('sky', `sky_${kind}.webp`, { srgb: false, mip: false, keep: true });
-    await Promise.all(jobs); this.T = T; await new Promise(r => setTimeout(r, 0)); this.root = new THREE.Group(); this.root.matrixAutoUpdate = false; G.scene.add(this.root); this.troot = new THREE.Group(); G.trans.add(this.troot); this.build(); this.collide(W.m.boxes); this.lamps = W.m.lamps; return this;
+    const W = this.W = await files[0], need = new Set(['dirt']); for (const c of W.m.chunks) need.add(c.m); for (const d of Object.values(W.m.dyn)) for (const m of Object.keys(d.s)) need.add(m);
+    for (const m of need) if (!(m in PLAIN) && !['glass', 'dglass', 'skyl', 'lamp', 'lampn', 'decal', 'decalm', 'sign', 'sign2', 'sign3'].includes(m)) { get(m + '_a', `w_${m}_a.webp`); get(m + '_n', `w_${m}_n.jpg`, { srgb: false }); }
+    const P = this.P = await files[1]; for (let i = 0; i < P.m.sheets; i++) { get(`pa_${i}_a`, `pa_${i}_a.webp`, { rep: false }); get(`pa_${i}_n`, `pa_${i}_n.jpg`, { srgb: false, rep: false }); }
+    this.L = await files[2]; const S = await files[3]; this.S = S && { ...S, at: new Map(S.names.map((n, i) => [n, i])), cells: Object.fromEntries(Object.entries(S.cells).map(([k, b]) => [k, Uint8Array.from(atob(b), c => c.charCodeAt(0))])) }; this.g.mark?.('map read');
+    await Promise.all(jobs); this.T = T; this.g.mark?.('map pictures'); await new Promise(r => setTimeout(r, 0)); this.root = new THREE.Group(); this.root.matrixAutoUpdate = false; G.scene.add(this.root); this.troot = new THREE.Group(); G.trans.add(this.troot); this.build(); this.g.mark?.('map built'); this.collide(W.m.boxes); this.lamps = W.m.lamps; return this;
   }
   mats(m, lay) { // one material per surface and light source
     const G = this.g.gfx, k = m + lay; if ((this._m ||= {})[k]) return this._m[k]; const T = this.T, d = { TINT: 1, WORLDN: 1, [lay === 'lm' ? 'LM' : 'VL']: 1 }, u = {}; let o = {};
@@ -59,10 +61,11 @@ export class World {
       const piece = { a: { position: pos, normal: nor, uv, light: li }, index: ix, id: 'p' + k, drums }; put('prop ' + b.sh, () => ({ mat: m, order: 3, casts: !isG && !/^lit/.test(b.sh), spec: { position: [3], normal: [4, true], uv: [2, true], light: [4, true] } }), piece);
     }
     // one buffer per material, with the arrays dropped once the graphics chip has them (only the drums still need theirs)
-    const drop = function () { this.array = null; }; G.batches = []; for (const { mat, order, casts, spec, list } of sets.values()) {
-      const me = join(list, spec, mat), tr = mat.transparent; me.renderOrder = tr ? order : 0; (tr ? this.troot : this.root).add(me); G.batches.push(me); if (!tr && casts) this.static.push(me); let own = false;
+    const drop = function () { this.array = null; }; G.batches = []; G.seen = p => this.seen(p); for (const { mat, order, casts, spec, list } of sets.values()) {
+      const me = join(list, spec, mat), tr = mat.transparent; me.renderOrder = tr ? order : 0; for (const q of me.parts) q.k = this.S?.at.get(q.id) ?? -1; (tr ? this.troot : this.root).add(me); G.batches.push(me); if (!tr && casts) this.static.push(me); let own = false;
       for (const q of list) for (const d of q.drums || []) { d.i0 += q.i0; d.g = me.geometry; (this.drums ||= []).push(d); own = true; } for (const a of Object.values(me.geometry.attributes)) a.onUpload(drop); if (!own) me.geometry.index.onUpload(drop);
     }
+    for (const side of [THREE.FrontSide, THREE.DoubleSide]) { const z = skeleton(this.static.filter(b => b.material.side === side), G.shapeMat(side)); z.geometry.attributes.position.onUpload(drop); z.geometry.index.onUpload(drop); if (z.parts.length) G.first1.add(z); }
     for (const b of Object.values(base)) b.g.dispose();
     for (const [n, d] of Object.entries(Mx.dyn)) { const gr = new THREE.Group(); gr.position.set(...d.o); for (const [m, s] of Object.entries(d.s)) { const g = geo(W, `d.${n}.${m}`, s); g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(W.get(`d.${n}.${m}.c`)), 4, true)); const u = { amb: { value: Array.from({ length: 6 }, () => V(.1, .1, .1)) } }, pl = PLAIN[m]; if (pl) { u.tint = { value: V(pl[0], pl[1], pl[2]) }; } else { u.tA = { value: T[m + '_a'] }; u.tN = { value: T[m + '_n'] }; } const me = new THREE.Mesh(g, G.mat({ TINT: 1, CUBE: 1, ...(pl ? { FLATN: 1 } : {}) }, u)); gr.add(me); G.dcast.push(Object.assign(new THREE.Mesh(g, this.dcm ||= G.castMat(false)), { parentRef: gr, src: me })); } G.scene.add(gr); this.dyn[n] = { g: gr, a: 0, o: V(...d.o) }; }
     for (const o of G.dcast) if (o.parentRef) { o.matrixAutoUpdate = false; o.onBeforeShadowSync = () => { o.src.updateWorldMatrix(true, false); o.matrixWorld.copy(o.src.matrixWorld); }; }
@@ -70,12 +73,14 @@ export class World {
   lampsOn(on) { for (const [k, m] of Object.entries(this._m)) if (/^lamp/.test(k)) m.uniforms.emis.value = on && (!/^lampn/.test(k) || this.kind === 'night') ? 26 : 0; const v = this.kind === 'night' ? 5 : .9; if (this.pml) this.pml.uniforms.emis.value = on ? v : 0; if (this.pmln) this.pmln.uniforms.emis.value = on && this.kind === 'night' ? 5 : 0; }
   popDrum(d) { d.gone = true; const I = d.g.index, a = I.array; d.ix = a.slice(d.i0, d.i0 + d.n); a.fill(a[d.i0], d.i0, d.i0 + d.n); I.addUpdateRange(d.i0, d.n); I.needsUpdate = true; for (const b of this.boxes) if (b.on && Math.hypot(b.x - d.p.x, b.z - d.p.z) < .12 && b.y1 < 1.3) { b.on = false; d.box = b; } }
   resetDrums() { for (const d of this.drums || []) { d.hp = 45; if (d.gone) { d.gone = false; if (d.box) d.box.on = true; const I = d.g.index; I.array.set(d.ix, d.i0); I.addUpdateRange(d.i0, d.n); I.needsUpdate = true; } } }
-  dispose() { const G = this.g.gfx; G.batches = []; G.scene.remove(this.root); G.trans.remove(this.troot); for (const r of [this.root, this.troot]) r.traverse(o => o.geometry?.dispose()); for (const d of Object.values(this.dyn)) { G.scene.remove(d.g); d.g.traverse(o => o.geometry?.dispose()); } G.dcast = G.dcast.filter(o => !o.parentRef); for (const m of Object.values(this._m)) m.dispose(); }
+  dispose() { const G = this.g.gfx; G.batches = []; for (const z of G.first1.children) { z.geometry.dispose(); z.material.dispose(); } G.first1.clear(); G.scene.remove(this.root); G.trans.remove(this.troot); for (const r of [this.root, this.troot]) r.traverse(o => o.geometry?.dispose()); for (const d of Object.values(this.dyn)) { G.scene.remove(d.g); d.g.traverse(o => o.geometry?.dispose()); } G.dcast = G.dcast.filter(o => !o.parentRef); for (const m of Object.values(this._m)) m.dispose(); }
   // ================= light lookups on the processor =================
   probe(p, out) {
     const b = this.W.m.probe, [nx, ny, nz] = b.n, A = this.pb ||= this.L.get('probe'), l = this.W.m.log[this.kind], k = (l[1] - l[0]) / 255, e = this._ex ||= Float32Array.from({ length: 256 }, (_, i) => Math.pow(2, i * k + l[0]) - Math.pow(2, l[0])); const fx = clamp((p.x - b.x0) / b.dx, 0, nx - 1.001), fz = clamp((p.z - b.z0) / b.dx, 0, nz - 1.001); let iy = 0; while (iy < ny - 2 && p.y > b.py[iy + 1]) iy++; const fy = clamp((p.y - b.py[iy]) / (b.py[iy + 1] - b.py[iy])), ix = floor(fx), iz = floor(fz), tx = fx - ix, tz = fz - iz;
     for (let f = 0; f < 6; f++) { let r = 0, g = 0, c = 0; for (let j = 0; j < 8; j++) { const w = (j & 1 ? tx : 1 - tx) * (j & 2 ? tz : 1 - tz) * (j & 4 ? fy : 1 - fy); if (w < .001) continue; const o = (((iy + (j >> 2 & 1)) * nz + iz + (j >> 1 & 1)) * nx + ix + (j & 1)) * 18 + f * 3; r += e[A[o]] * w; g += e[A[o + 1]] * w; c += e[A[o + 2]] * w; } out[f].set(r, g, c).multiplyScalar(this.g.gfx.U.eK.value); } return out;
   }
+  // Which pieces can be seen from here at all (worked out beforehand, see data/pvs.json). null: unknown, draw everything.
+  seen(p) { const S = this.S; if (!S || p.y > 3.4) return null; const i = floor((p.x - S.X0) / S.R), j = floor((p.z - S.Z0) / S.R); return i < 0 || i >= S.NX ? null : S.cells[j * S.NX + i] || null; }
   sunAt(p) { const d = this.g.gfx.U.sunD.value; return d.y > 0 && !this.ray(p, d, 90) ? 1 : 0; }
   // ================= collision =================
   collide(B) {

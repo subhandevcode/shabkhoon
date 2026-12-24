@@ -30,7 +30,8 @@ class Game {
     this.ui = new UI(this); this.ui.lang(this.save.lang); inp.sens = this.save.sens; inp.adsToggle = !!this.save.adsT;
     const cv = $('#c'), { gl, why } = openContext(cv); if (!gl) throw Object.assign(new Error(why || 'no context'), { off: true }); this.chip = chipName(gl);
     this.gfx = new Gfx(cv, this.quality(), gl, this.chip); state.div = this.gfx.T.tex; state.aniso = /low|basic/.test(this.gfx.tier) ? 2 : this.gfx.maxAniso; state.upload = t => this.gfx.upload(t); $('#load').style.backgroundImage = 'url(tex/key.jpg)';
-    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); this.gone(); }); addEventListener('pagehide', () => { this.leaving = true; this.guard(false); });
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); this.gone(); }); addEventListener('pagehide', () => { this.leaving = true; this.guard(false); this.store(); });
+    const k = this.save.sc; this.gfx.scale = k?.[0] === this.gfx.tier ? clamp(k[1], .5, 1) : /intel.* (u?hd|gma) /i.test(this.chip) ? .7 : 1; // the size that ran smoothly last time
   }
   store() { try { localStorage.setItem('shabkhoon', JSON.stringify(this.save)); } catch { } }
   // ---- picture quality: what the player picked, or what suits the graphics chip, and never above what failed before
@@ -40,7 +41,7 @@ class Game {
   }
   lower(from) { const S = this.save; S.cap = ORDER[max(0, ORDER.indexOf(from) - 1)]; S.q = 'auto'; S.falls = (S.falls || 0) + 1; S.at = this.step; S.tell = true; this.store(); }
   guard(on) { this.guarded = on; try { on ? this.mark('files') : localStorage.removeItem('shabkhoon-run'); } catch { } }
-  mark(s) { this.step = s; if (this.guarded) try { localStorage.setItem('shabkhoon-run', JSON.stringify({ t: this.gfx.tier, s })); } catch { } } // a flight recorder: if the page dies, the next visit knows where
+  mark(s) { this.step = s; performance.mark('sk ' + s); if (this.guarded) try { localStorage.setItem('shabkhoon-run', JSON.stringify({ t: this.gfx.tier, s })); } catch { } } // a flight recorder: if the page dies, the next visit knows where
   gone() { // the graphics chip gave up: come back by itself with lighter graphics, but not forever
     if (this.leaving || this.lostIt) return; this.lostIt = true; this.state = 'lost'; unlock(); A.hush(); const weak = this.gfx.tier === 'low' && (this.save.falls || 0) > 2; this.lower(this.gfx.tier); this.guard(false); const at = `${this.step} | ${this.chip}`; if (weak) return help('heavy', at); help('wait', at); this.leaving = true; comeBack();
   }
@@ -51,14 +52,14 @@ class Game {
   async boot() {
     $('#tip').textContent = this.ui.L(this.save.tell ? this.ui.t.lighter : pick(TIPS)); this.save.tell = false; this.store(); this.guard(true); prog.cb = k => this.bar(k * 68);
     A.initAudio(); A.setVol('master', this.save.vm); A.setVol('music', this.save.vmu); this.ars = new Arsenal(); this.fx = new Fx(this); this.people = new People(this); const w = new World(this); this.world = w; this.gfx.resize(innerWidth, innerHeight);
-    await Promise.all([A.loadAudio(), json('lines').then(l => { this.lines = l; }), this.ars.load(), this.fx.load(), w.load('day')]); await this.people.load(['zoya', 'babar', 'farhan', 'merc', 'hood', 'bhatti'], this.ars.P); prog.cb = null; await this.enter(w, 'day', k => this.bar(68 + k * 32, 'ready3d')); initInput($('#c'), () => this.state === 'play'); initTouch($('#touch')); addEventListener('resize', () => this.gfx.resize(innerWidth, innerHeight)); document.addEventListener('visibilitychange', () => document.hidden && this.state === 'play' && this.pause()); addEventListener('pointerdown', () => A.resume()); addEventListener('keydown', () => A.resume());
-    if (matchMedia('(pointer:coarse)').matches && !matchMedia('(pointer:fine)').matches) inp.touch = true; $('#ltxt').textContent = ''; const b = $('#begin'); b.hidden = false; b.focus(); b.onclick = () => { A.resume(); $('#load').style.opacity = 0; setTimeout(() => $('#load').classList.remove('on'), 700); A.music('menu'); this.menuScene(); }; this.state = 'menu'; requestAnimationFrame(t => { this.lt = t; this.loop(t); });
+    const guns = this.ars.load(); await Promise.all([A.loadAudio(), json('lines').then(l => { this.lines = l; }), guns, this.fx.load(), w.load('day'), this.people.load(['zoya', 'babar', 'farhan', 'merc', 'hood', 'bhatti'], guns.then(a => a.P))]); prog.cb = null; await this.enter(w, 'day', k => this.bar(68 + k * 32, 'ready3d')); initInput($('#c'), () => this.state === 'play'); initTouch($('#touch')); addEventListener('resize', () => this.gfx.resize(innerWidth, innerHeight)); document.addEventListener('visibilitychange', () => document.hidden && this.state === 'play' && this.pause()); addEventListener('pointerdown', () => A.resume()); addEventListener('keydown', () => A.resume());
+    if (matchMedia('(pointer:coarse)').matches && !matchMedia('(pointer:fine)').matches) inp.touch = true; $('#ltxt').textContent = ''; const b = $('#begin'); b.hidden = false; b.focus(); b.onclick = () => { A.resume(); $('#load').style.opacity = 0; setTimeout(() => $('#load').classList.remove('on'), 700); A.music('menu'); this.menuScene(); }; this.state = 'menu'; requestAnimationFrame(t => { this.lt = t; this.loop(t); }); A.loadRest();
   }
   // Everything that can appear on screen exists for a moment, so that all its programs are compiled, a few at a time, before the first fight
   async programs(cb) {
     const G = this.gfx; if (this.ready) return cb?.(1); const b = new Body(this, 'zoya', { gun: 'barq' }), p = new Player(this, [0, 50, 0]), bm = this.beam(), bx = new THREE.BoxGeometry(.1, .1, .1), extra = new THREE.Group(); this.makeLasers(); for (const d of [{ CUBE: 1, FLATN: 1 }, { FLATN: 1 }, { CUBE: 1, METAL: 1 }]) extra.add(new THREE.Mesh(bx, G.mat(d)));
     this.models = [b, p, extra]; // kept, so that their programs stay loaded
-    await G.compile([G.scene, G.vm, G.trans, extra, { traverse: f => G.dcast.forEach(f) }], cb, s => this.mark(s)); G.trans.remove(bm); G.vm.remove(p.vm); G.scene.remove(b.root, b.gun); G.dcast = G.dcast.filter(o => o !== b.sm && !b.gs.includes(o)); this.ready = true;
+    await G.compile([G.scene, G.first1, G.vm, G.trans, extra, { traverse: f => G.dcast.forEach(f) }], cb, s => this.mark(s)); G.trans.remove(bm); G.vm.remove(p.vm); G.scene.remove(b.root, b.gun); G.dcast = G.dcast.filter(o => o !== b.sm && !b.gs.includes(o)); this.ready = true;
   }
   async enter(w, kind, cb) {
     const G = this.gfx, s = SKY[kind]; G.setSky({ ...s, tex: w.T.sky, lm: w.T.lm }); G.U.eK.value = 1; this.mark('sky'); await G.settle(); await this.programs(k => cb?.(k * .6)); this.mark('sun shadow'); await G.staticShadow(w.static, new THREE.Box3(V(-40, -1, -68), V(42, 14, 73)), k => cb?.(.6 + k * .32));
@@ -136,8 +137,12 @@ class Game {
   }
   // ================= the clock =================
   loop(t) { if (window.__manual) return; requestAnimationFrame(q => this.loop(q)); if (this.hold || this.lostIt) { this.lt = t; return; } const dt = min(.05, max(.001, (t - this.lt) / 1000)); this.lt = t; this.frame(dt); this.auto(t); if ((this.calmT = (this.calmT || 0) + dt) > 6 && !this.safeRun) { this.safeRun = true; this.guard(false); if (this.save.falls) { this.save.falls = 0; this.store(); } } }
-  auto(t) { // keep the picture smooth: lower the resolution a little when the graphics chip falls behind
-    this.fa = lerp(this.fa || 16, this.rawDt || 16, .05); const d = t - (this.pt || t); this.pt = t; this.rawDt = min(80, d); if (t < (this.nq || 4000) || this.state === 'load') return; const G = this.gfx; if (this.fa > 23 && G.scale > .5) { G.scale = max(.5, G.scale * .86); G.resize(innerWidth, innerHeight); this.nq = t + 2600; this.fa = 17; } else if (this.fa < 13 && G.scale < 1) { G.scale = min(1, G.scale * 1.1); G.resize(innerWidth, innerHeight); this.nq = t + 9000; } else this.nq = t + 600; }
+  auto(t) { // keep the picture smooth: fewer pixels when the graphics chip falls behind, more when it has time to spare
+    this.fa = lerp(this.fa || 16, this.rawDt || 16, .05); const d = t - (this.pt || t); this.pt = t; this.rawDt = min(80, d); if (t < (this.nq || 4000) || this.state === 'load' || document.hidden) return; const G = this.gfx, s = G.scale, top = t < (this.topT || 0) ? this.top : 1;
+    const to = this.fa > 23 ? max(.5, s * .88) : this.fa < 18.4 ? min(top, 1, s * 1.09) : s; if (abs(to - s) < .015) { this.nq = t + 500; return; }
+    if (to < s) { this.top = s * .95; this.topW = min(240000, (this.topW || 22000) * 2); this.topT = t + this.topW; } // this size was too much: do not try it again soon
+    G.scale = to; G.resize(innerWidth, innerHeight); this.save.sc = [G.tier, +to.toFixed(3)]; this.nq = t + (to < s ? 2400 : 5000); this.fa = 20;
+  }
   frame(dt) {
     poll(dt); const P = this.player, c = this.gfx.cam; if (this.state === 'play') { if (take('pause')) { this.pause(); } else this.play(dt); } else if (this.state === 'menu' && this.menuA) { this.time += dt; const T = this.time * .16; c.position.set(.15 + sin(T) * .22, 1.42 + sin(T * 1.3) * .03, 53.2 + cos(T * .8) * .25); c.fov = 47; c.up.set(0, 1, 0); c.lookAt(.55, 1.28, 48.6); for (const b of this.menuA) { b.ay = b.yaw + sin(this.time * .35 + b.pos.x) * .28; b.update(dt, c); } this.fx.update(dt); this.gfx._dc = V(1, 0, 49); A.listener(c.position, V(0, 0, -1), false, dt); } else if (P) { if (this.state === 'dead' || this.state === 'won') { this.fx.update(dt * .3); } }
     if (this.state !== 'pause') this.world?.update(dt * this.ts); this.fadeV = damp(this.fadeV, this.fadeT, 4.5, dt); $('#fade').style.opacity = this.fadeV < .004 ? 0 : this.fadeV; inp.lx = inp.ly = 0; this.render(dt);

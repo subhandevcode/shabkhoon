@@ -24,7 +24,7 @@ export class People {
     const T = {}; const [C, ...ps] = await Promise.all([pack('clips'), ...kinds.map(k => pack('ch_' + k)), ...kinds.flatMap(k => [texture(`c_${k}_a.webp`, { rep: false }).then(t => { T[k + 'a'] = t; }), texture(`c_${k}_n.jpg`, { srgb: false, rep: false }).then(t => { T[k + 'n'] = t; })])]);
     this.clips = {}; for (const [k, c] of Object.entries(C.m)) this.clips[k] = { n: c.f, sp: c.sp, T: (c.f - 1) / c.fps, q: C.get(k + '.q'), y: C.get(k + '.y') };
     kinds.forEach((k, i) => { const P = ps[i], K = this.kinds[k] = { rest: P.m.rest.map(L3), hand: {}, parts: P.m.parts, ta: T[k + 'a'], tn: T[k + 'n'], geo: {} }; for (const s of 'LR') K.hand[s] = Object.fromEntries(Object.entries(P.m.hand[s]).map(([a, b]) => [a, L3(b)])); for (const l of 'ml') { const d = P.m.lod[l], G = geo(P, l, d); G.setAttribute('skinIndex', new THREE.BufferAttribute(P.get(l + '.j'), 4)); G.setAttribute('skinWeight', new THREE.BufferAttribute(P.get(l + '.w'), 4, true)); G.boundingSphere = new THREE.Sphere(V(0, .9, 0), 1.7); K.geo[l] = { g: G, sub: d.sub }; } });
-    for (const h of Object.values(HOLD)) { const parts = Object.keys(gunPack.m.g[h.mesh]).filter(p => p !== 'glass').map(p => this.g.gunGeo(h.mesh, p)); this.guns[h.mesh] = parts; }
+    gunPack = await gunPack; for (const h of Object.values(HOLD)) { const parts = Object.keys(gunPack.m.g[h.mesh]).filter(p => p !== 'glass').map(p => this.g.gunGeo(h.mesh, p)); this.guns[h.mesh] = parts; }
   }
 }
 

@@ -8,7 +8,10 @@ export function initAudio() {
   const mk = (b, g) => { const c = C.createConvolver(); c.buffer = b; const i = G(1, c), o = G(g, bus.sfx); c.connect(o); return { i, o }; }; bus.hall = mk(ir(1.9, .42, .55), 0); bus.out = mk(ir(1.3, .22, .30), .5); return C;
 }
 const dec = (s) => { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return C.decodeAudioData(a.buffer); };
-export async function loadAudio() { prog.add(3); len = await (await fetch('data/loops.json')).json(); await Promise.all(['sfx', 'voice', 'music'].map(async n => { const j = await (await fetch('snd/' + n + '.json')).json(); await Promise.all(Object.entries(j).map(async ([k, v]) => { try { B[k] = await dec(v); } catch (e) { console.warn('sound', k); } })); prog.hit(); })); }
+const bank = async (n, one) => { const j = await (await fetch('snd/' + n + '.json')).json(), put = async ([k, v]) => { try { B[k] = await dec(v); } catch (e) { console.warn('sound', k); } }, L = Object.entries(j); if (one) for (const e of L) await put(e); else await Promise.all(L.map(put)); };
+// Shots, steps and hits are needed at once. Music and speech are unpacked one by one while the menu is open.
+export async function loadAudio() { prog.add(1); len = await (await fetch('data/loops.json')).json(); await bank('sfx'); prog.hit(); }
+export async function loadRest() { try { await bank('music', true); const k = muLay.k; if (k && !muLay.menu && !muLay.calm) { muLay.k = null; music(k); } await bank('voice', true); } catch (e) { console.warn('sound', e.message); } }
 export const resume = () => C && C.state !== 'running' && C.resume().catch(() => { });
 export function listener(p, f, ins, dt = .016) { L.x = p.x; L.y = p.y; L.z = p.z; L.fx = f.x; L.fz = f.z; inside += ((ins ? 1 : 0) - inside) * Math.min(1, dt * 3); if (C) { bus.hall.o.gain.value = inside * .85; bus.out.o.gain.value = (1 - inside) * .5; } }
 export function setVol(k, v) { vol[k] = v; if (C && bus[k]) bus[k].gain.setTargetAtTime(v, C.currentTime, .05); }
