@@ -1,12 +1,13 @@
 // world.js: the place itself. Meshes, baked light, collision, sight lines and the walking grid.
 import * as THREE from 'three';
 import { pack, geo, texture, json } from './assets.js';
+import { join } from './batch.js';
 const { sin, cos, abs, max, min, floor, hypot, PI, sqrt } = Math;
 export const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), clamp = (x, a = 0, b = 1) => max(a, min(b, x)), lerp = (a, b, t) => a + (b - a) * t, damp = (a, b, k, dt) => lerp(a, b, 1 - Math.exp(-k * dt)), smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); }, rnd = (a = 1, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a), pick = a => a[Math.random() * a.length | 0];
 const PLAIN = { iron: [.10, .085, .075, .62, .4], wire: [.018, .018, .02, .6, 0], pvc: [.46, .45, .42, .55, 0], plast: [1, 1, 1, .42, 0], paint: [1, 1, 1, .5, 0], rubber: [.022, .021, .02, .85, 0], cotton: [.74, .71, .63, .98, 0], dark: [.012, .011, .010, .95, 0] };
 const METAL = { corr: .35, rcorr: .1, shut1: .2, shut2: .2, mblue: .15, mgreen: .15, rust: .1, rust2: .1, chk: .5 };
 const NAV = .5, X0 = -39, Z0 = -67, NW = 156, NH = 276;
-export const CELL = 26;
+export const CELL = 13; // props are grouped per 13 m square, so that whole squares can be skipped when they are out of view
 
 export class World {
   constructor(g) { this.g = g; this.boxes = []; this.static = []; this.dyn = {}; this.amb = Array.from({ length: 6 }, () => V()); }
@@ -30,21 +31,20 @@ export class World {
     return this._m[k] = G.mat(d, u, o);
   }
   build() {
-    const { W, L, P, T } = this, G = this.g.gfx, Mx = W.m; let i = 0;
-    for (const c of Mx.chunks) {
-      const n = 'c' + i, g = geo(W, n, c), N = c.v; const col = W.undelta(n + '.c', 4); g.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
-      if (c.l === 'lm') { const u = W.undelta(n + '.g', 2); g.setAttribute('uv1', new THREE.BufferAttribute(u, 2, true)); } else if (L.has(n)) { const l = L.undelta(n, 3), q = new Uint8Array(N * 4); for (let a = 0; a < N; a++) { q[a * 4] = l[a * 3]; q[a * 4 + 1] = l[a * 3 + 1]; q[a * 4 + 2] = l[a * 3 + 2]; } g.setAttribute('light', new THREE.BufferAttribute(q, 4, true)); }
-      const m = new THREE.Mesh(g, this.mats(c.m, c.l)); m.matrixAutoUpdate = false; const tr = m.material.transparent; m.renderOrder = tr ? (c.m === 'decal' || c.m === 'sign2' || c.m === 'decalm' ? 1 : 3) : 0; (tr ? this.troot : this.root).add(m); if (!tr && !/^lamp|^wire/.test(c.m)) this.static.push(m); m.userData.c = c.c; i++;
+    const { W, L, P, T } = this, G = this.g.gfx, Mx = W.m, sets = new Map(), put = (key, make, piece) => { let e = sets.get(key); if (!e) sets.set(key, e = { ...make(), list: [] }); e.list.push(piece); }; let i = 0;
+    for (const c of Mx.chunks) { // walls, floors, pipes: pieces with the same surface and the same kind of light go together
+      const n = 'c' + i, g = geo(W, n, c), N = c.v, A = g.attributes, lm = c.l === 'lm', a = { position: A.position.array, normal: A.normal.array, uv: A.uv.array, color: W.undelta(n + '.c', 4) };
+      if (lm) a.uv1 = W.undelta(n + '.g', 2); else { const q = a.light = new Uint8Array(N * 4); if (L.has(n)) { const l = L.undelta(n, 3); for (let k = 0; k < N; k++) { q[k * 4] = l[k * 3]; q[k * 4 + 1] = l[k * 3 + 1]; q[k * 4 + 2] = l[k * 3 + 2]; } } }
+      put(c.m + c.l, () => ({ mat: this.mats(c.m, c.l), order: /^(decal|sign2|decalm)$/.test(c.m) ? 1 : 3, casts: !/^lamp|^wire/.test(c.m), spec: { position: [3], normal: [4, true], uv: [2], color: [4, true], ...(lm ? { uv1: [2, true] } : { light: [4, true] }) } }), { a, index: g.index.array, id: n }); i++;
     }
     // props: merged per texture sheet and map cell
     const base = {}, B = {}; const M = new THREE.Matrix4(), q = new THREE.Quaternion(), R = PI / 180, qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1); let pj = 0;
     for (const it of Mx.inst) {
       const [nm, x, y, z, yw, rx, rz, s, alt] = it; q.setFromAxisAngle(Y, yw * R).multiply(qa.setFromAxisAngle(X, rx * R)).multiply(qb.setFromAxisAngle(Z, rz * R)); M.compose(V(x, y, z), q, V(s, s, s));
       for (const sb of P.m.p[nm].s) {
-        const id = pj++, lt = L.has('p' + id) ? L.undelta('p' + id, 3) : null; const b = base[sb.n] ||= { g: geo(P, sb.n, sb), t: P.m.tx[sb.t] }, sh = sb.glass ? (sb.lit ? (/^(lampW|sec)$/.test(nm) ? 'litn' : 'lit') : 'gl') : b.t ? b.t[0] : 'k', cx = clamp(floor((x + 39) / CELL), 0, 2), cz = clamp(floor((z + 67) / CELL), 0, 5), far = abs(x) > 44 ? 99 : cz * 3 + cx, k = sh + '|' + far; (B[k] ||= { sh, n: 0, ni: 0, l: [] }).l.push([b, M.clone(), lt, alt, nm === 'brl1']); B[k].n += sb.v; B[k].ni += b.g.index.count;
+        const id = pj++, lt = L.has('p' + id) ? L.undelta('p' + id, 3) : null; const b = base[sb.n] ||= { g: geo(P, sb.n, sb), t: P.m.tx[sb.t] }, sh = sb.glass ? (sb.lit ? (/^(lampW|sec)$/.test(nm) ? 'litn' : 'lit') : 'gl') : b.t ? b.t[0] : 'k', cx = clamp(floor((x + 39) / CELL), 0, 5), cz = clamp(floor((z + 67) / CELL), 0, 10), k = sh + '|' + (abs(x) > 44 ? 99 : cz * 6 + cx); (B[k] ||= { sh, n: 0, ni: 0, l: [] }).l.push([b, M.clone(), lt, alt, nm === 'brl1']); B[k].n += sb.v; B[k].ni += b.g.index.count;
       }
     }
-    const e = [];
     for (const [k, b] of Object.entries(B)) {
       const pos = new Float32Array(b.n * 3), nor = new Int8Array(b.n * 4), uv = new Uint16Array(b.n * 2), li = new Uint8Array(b.n * 4), ix = new Uint32Array(b.ni); let o = 0, oi = 0; const isG = b.sh === 'gl';
       const drums = []; for (const [bs, m, lt, alt, drum] of b.l) {
@@ -53,21 +53,24 @@ export class World {
           const x = p[a * 3], y = p[a * 3 + 1], z = p[a * 3 + 2], w = o + a, a0 = nn[a * 4], a1 = nn[a * 4 + 1], a2 = nn[a * 4 + 2]; pos[w * 3] = E[0] * x + E[4] * y + E[8] * z + E[12]; pos[w * 3 + 1] = E[1] * x + E[5] * y + E[9] * z + E[13]; pos[w * 3 + 2] = E[2] * x + E[6] * y + E[10] * z + E[14];
           nor[w * 4] = (E[0] * a0 + E[4] * a1 + E[8] * a2) * s; nor[w * 4 + 1] = (E[1] * a0 + E[5] * a1 + E[9] * a2) * s; nor[w * 4 + 2] = (E[2] * a0 + E[6] * a1 + E[10] * a2) * s; uv[w * 2] = (t[1] + u[a * 2] * t[3]) * 65535; uv[w * 2 + 1] = (t[2] + u[a * 2 + 1] * t[4]) * 65535; if (lt) { li[w * 4] = lt[a * 3]; li[w * 4 + 1] = lt[a * 3 + 1]; li[w * 4 + 2] = lt[a * 3 + 2]; }
         }
-        for (let a = 0; a < id.length; a++) ix[oi + a] = id[a] + o; if (drum) drums.push({ p: V(E[12], E[13], E[14]), i0: oi, n: id.length, hp: 45, gg: () => g }); o += N; oi += id.length;
+        for (let a = 0; a < id.length; a++) ix[oi + a] = id[a] + o; if (drum) drums.push({ p: V(E[12], E[13], E[14]), i0: oi, n: id.length, hp: 45 }); o += N; oi += id.length;
       }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 4, true)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2, true)); g.setAttribute('light', new THREE.BufferAttribute(li, 4, true)); g.setIndex(new THREE.BufferAttribute(ix, 1)); g.computeBoundingSphere();
-      (this.drums ||= []).push(...drums); let m; if (typeof b.sh === 'number') m = this['pm' + b.sh] ||= G.mat({ VL: 1, WORLDN: 1, METAL: 1 }, { tA: { value: T[`pa_${b.sh}_a`] }, tN: { value: T[`pa_${b.sh}_n`] } }, { side: THREE.DoubleSide }); else if (isG) m = this.pmg ||= G.mat({ GLASS: 1, WORLDN: 1 }, { occ: { value: .4 }, op: { value: .25 }, tint: { value: V(.01, .01, .01) } }, { transparent: true, depthWrite: false }); else if (b.sh === 'lit') m = this.pml ||= G.mat({ WORLDN: 1, FLATN: 1 }, { emis: { value: this.kind === 'night' ? 5 : .9 }, tint: { value: V(1, .84, .6) } }); else if (b.sh === 'litn') m = this.pmln ||= G.mat({ VL: 1, WORLDN: 1, FLATN: 1 }, { emis: { value: this.kind === 'night' ? 5 : 0 }, tint: { value: this.kind === 'night' ? V(1, .84, .6) : V(.30, .30, .29) }, tN: { value: G.px([128, 128, 90, 255]) } }); else m = this.pmk ||= G.mat({ VL: 1, WORLDN: 1, FLATN: 1 }, { tint: { value: V(.02, .02, .022) }, tN: { value: G.px([128, 128, 60, 255]) } });
-      const me = new THREE.Mesh(g, m); me.matrixAutoUpdate = false; (isG ? this.troot : this.root).add(me); if (!isG && !/^lit/.test(b.sh)) this.static.push(me);
+      let m; if (typeof b.sh === 'number') m = this['pm' + b.sh] ||= G.mat({ VL: 1, WORLDN: 1, METAL: 1 }, { tA: { value: T[`pa_${b.sh}_a`] }, tN: { value: T[`pa_${b.sh}_n`] } }, { side: THREE.DoubleSide }); else if (isG) m = this.pmg ||= G.mat({ GLASS: 1, WORLDN: 1 }, { occ: { value: .4 }, op: { value: .25 }, tint: { value: V(.01, .01, .01) } }, { transparent: true, depthWrite: false }); else if (b.sh === 'lit') m = this.pml ||= G.mat({ WORLDN: 1, FLATN: 1 }, { emis: { value: this.kind === 'night' ? 5 : .9 }, tint: { value: V(1, .84, .6) } }); else if (b.sh === 'litn') m = this.pmln ||= G.mat({ VL: 1, WORLDN: 1, FLATN: 1 }, { emis: { value: this.kind === 'night' ? 5 : 0 }, tint: { value: this.kind === 'night' ? V(1, .84, .6) : V(.30, .30, .29) }, tN: { value: G.px([128, 128, 90, 255]) } }); else m = this.pmk ||= G.mat({ VL: 1, WORLDN: 1, FLATN: 1 }, { tint: { value: V(.02, .02, .022) }, tN: { value: G.px([128, 128, 60, 255]) } });
+      const piece = { a: { position: pos, normal: nor, uv, light: li }, index: ix, id: 'p' + k, drums }; put('prop ' + b.sh, () => ({ mat: m, order: 3, casts: !isG && !/^lit/.test(b.sh), spec: { position: [3], normal: [4, true], uv: [2, true], light: [4, true] } }), piece);
     }
-    const drop = function () { this.array = null; }; for (const r of [this.root, this.troot]) for (const o of r.children) for (const a of Object.values(o.geometry.attributes)) a.onUpload(drop);
+    // one buffer per material, with the arrays dropped once the graphics chip has them (only the drums still need theirs)
+    const drop = function () { this.array = null; }; G.batches = []; for (const { mat, order, casts, spec, list } of sets.values()) {
+      const me = join(list, spec, mat), tr = mat.transparent; me.renderOrder = tr ? order : 0; (tr ? this.troot : this.root).add(me); G.batches.push(me); if (!tr && casts) this.static.push(me); let own = false;
+      for (const q of list) for (const d of q.drums || []) { d.i0 += q.i0; d.g = me.geometry; (this.drums ||= []).push(d); own = true; } for (const a of Object.values(me.geometry.attributes)) a.onUpload(drop); if (!own) me.geometry.index.onUpload(drop);
+    }
     for (const b of Object.values(base)) b.g.dispose();
     for (const [n, d] of Object.entries(Mx.dyn)) { const gr = new THREE.Group(); gr.position.set(...d.o); for (const [m, s] of Object.entries(d.s)) { const g = geo(W, `d.${n}.${m}`, s); g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(W.get(`d.${n}.${m}.c`)), 4, true)); const u = { amb: { value: Array.from({ length: 6 }, () => V(.1, .1, .1)) } }, pl = PLAIN[m]; if (pl) { u.tint = { value: V(pl[0], pl[1], pl[2]) }; } else { u.tA = { value: T[m + '_a'] }; u.tN = { value: T[m + '_n'] }; } const me = new THREE.Mesh(g, G.mat({ TINT: 1, CUBE: 1, ...(pl ? { FLATN: 1 } : {}) }, u)); gr.add(me); G.dcast.push(Object.assign(new THREE.Mesh(g, this.dcm ||= G.castMat(false)), { parentRef: gr, src: me })); } G.scene.add(gr); this.dyn[n] = { g: gr, a: 0, o: V(...d.o) }; }
     for (const o of G.dcast) if (o.parentRef) { o.matrixAutoUpdate = false; o.onBeforeShadowSync = () => { o.src.updateWorldMatrix(true, false); o.matrixWorld.copy(o.src.matrixWorld); }; }
   }
   lampsOn(on) { for (const [k, m] of Object.entries(this._m)) if (/^lamp/.test(k)) m.uniforms.emis.value = on && (!/^lampn/.test(k) || this.kind === 'night') ? 26 : 0; const v = this.kind === 'night' ? 5 : .9; if (this.pml) this.pml.uniforms.emis.value = on ? v : 0; if (this.pmln) this.pmln.uniforms.emis.value = on && this.kind === 'night' ? 5 : 0; }
-  popDrum(d) { d.gone = true; const g = d.gg(), a = g.index.array; d.ix = a.slice(d.i0, d.i0 + d.n); for (let i = 0; i < d.n; i++) a[d.i0 + i] = a[d.i0]; g.index.needsUpdate = true; for (const b of this.boxes) if (b.on && Math.hypot(b.x - d.p.x, b.z - d.p.z) < .12 && b.y1 < 1.3) { b.on = false; d.box = b; } }
-  resetDrums() { for (const d of this.drums || []) { d.hp = 45; if (d.gone) { d.gone = false; if (d.box) d.box.on = true; const g = d.gg(); g.index.array.set(d.ix, d.i0); g.index.needsUpdate = true; } } }
-  dispose() { const G = this.g.gfx; G.scene.remove(this.root); G.trans.remove(this.troot); for (const r of [this.root, this.troot]) r.traverse(o => o.geometry?.dispose()); for (const d of Object.values(this.dyn)) { G.scene.remove(d.g); d.g.traverse(o => o.geometry?.dispose()); } G.dcast = G.dcast.filter(o => !o.parentRef); for (const m of Object.values(this._m)) m.dispose(); }
+  popDrum(d) { d.gone = true; const I = d.g.index, a = I.array; d.ix = a.slice(d.i0, d.i0 + d.n); a.fill(a[d.i0], d.i0, d.i0 + d.n); I.addUpdateRange(d.i0, d.n); I.needsUpdate = true; for (const b of this.boxes) if (b.on && Math.hypot(b.x - d.p.x, b.z - d.p.z) < .12 && b.y1 < 1.3) { b.on = false; d.box = b; } }
+  resetDrums() { for (const d of this.drums || []) { d.hp = 45; if (d.gone) { d.gone = false; if (d.box) d.box.on = true; const I = d.g.index; I.array.set(d.ix, d.i0); I.addUpdateRange(d.i0, d.n); I.needsUpdate = true; } } }
+  dispose() { const G = this.g.gfx; G.batches = []; G.scene.remove(this.root); G.trans.remove(this.troot); for (const r of [this.root, this.troot]) r.traverse(o => o.geometry?.dispose()); for (const d of Object.values(this.dyn)) { G.scene.remove(d.g); d.g.traverse(o => o.geometry?.dispose()); } G.dcast = G.dcast.filter(o => !o.parentRef); for (const m of Object.values(this._m)) m.dispose(); }
   // ================= light lookups on the processor =================
   probe(p, out) {
     const b = this.W.m.probe, [nx, ny, nz] = b.n, A = this.pb ||= this.L.get('probe'), l = this.W.m.log[this.kind], k = (l[1] - l[0]) / 255, e = this._ex ||= Float32Array.from({ length: 256 }, (_, i) => Math.pow(2, i * k + l[0]) - Math.pow(2, l[0])); const fx = clamp((p.x - b.x0) / b.dx, 0, nx - 1.001), fz = clamp((p.z - b.z0) / b.dx, 0, nz - 1.001); let iy = 0; while (iy < ny - 2 && p.y > b.py[iy + 1]) iy++; const fy = clamp((p.y - b.py[iy]) / (b.py[iy + 1] - b.py[iy])), ix = floor(fx), iz = floor(fz), tx = fx - ix, tz = fz - iz;

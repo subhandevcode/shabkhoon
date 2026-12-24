@@ -1,14 +1,15 @@
 // gfx.js: the renderer. One lighting shader for everything (baked light + live sun + live point lights),
 // two shadow maps, and the film-style finishing pass (light shafts, bloom, exposure, colour, grain).
 import * as THREE from 'three';
+import { Batch } from './batch.js';
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), { min, max, exp, pow } = Math;
 
-export const TIERS = {   // px: render scale cap, tex: texture divider, ms: MSAA samples, sh: static shadow size
+export const TIERS = {   // px: render scale cap, tex: texture divider, ms: MSAA samples, sh: static shadow size, soft: blurred shadow edges
   ultra: { px: 1.5, tex: 1, ms: 4, sh: 4096, dsh: 1536, vol: 20, ao: 1, bloom: 1, dist: 220, soft: 1 },
   high: { px: 1, tex: 1, ms: 4, sh: 4096, dsh: 1024, vol: 14, ao: 1, bloom: 1, dist: 200, soft: 1 },
   medium: { px: .85, tex: 2, ms: 2, sh: 2048, dsh: 1024, vol: 8, ao: 0, bloom: 1, dist: 170, soft: 1 },
-  basic: { px: .85, tex: 2, ms: 0, sh: 2048, dsh: 1024, vol: 0, ao: 0, bloom: 1, dist: 160, soft: 1 },
-  low: { px: .62, tex: 4, ms: 0, sh: 2048, dsh: 512, vol: 0, ao: 0, bloom: 1, dist: 140, soft: 0 },
+  basic: { px: .85, tex: 2, ms: 0, sh: 2048, dsh: 1024, vol: 0, ao: 0, bloom: 1, dist: 160, lite: 1 },   // lite: the short lighting and the compact picture format
+  low: { px: .62, tex: 4, ms: 0, sh: 2048, dsh: 512, vol: 0, ao: 0, bloom: 1, dist: 140, lite: 1 },
 };
 export const ORDER = ['low', 'basic', 'medium', 'high', 'ultra'];
 // The one graphics context of the page. null means the browser has 3D switched off.
@@ -97,7 +98,26 @@ export const LIGHT = `
 uniform sampler2DShadow sS, sD; uniform mat4 mS, mD; uniform vec3 sunD, sunC, eye; uniform sampler2D tEnv; uniform vec2 shPx; uniform float envK, eSky;
 uniform vec4 plP[4]; uniform vec3 plC[4]; uniform vec4 plD[4]; uniform vec3 fogC, fogS; uniform vec4 fogP; uniform vec2 lg; uniform float eK;
 vec3 unlog(vec3 c){ c=clamp(c,0.,1.); return (exp2(c*(lg.y-lg.x)+lg.x)-exp2(lg.x))*eK; }
-${SHADOW}float shadow(vec3 w, vec3 n, float nl){
+${SHADOW}#ifdef LITE
+// The same picture for small graphics chips: one shadow lookup per map where the full version takes five and four, mirror
+// images only on smooth or metal surfaces, and powers written as multiplications.
+float shadow(vec3 w, vec3 n, float nl){
+  vec3 p=(mS*vec4(w+n*(.03+.06*(1.-nl)),1.)).xyz; float s=any(lessThan(p.xy,vec2(0.)))||any(greaterThan(p.xy,vec2(1.)))?1.:SH(sS,p); if(s<=0.) return 0.;
+  vec3 b=(mD*vec4(w+n*.03,1.)).xyz; vec2 e=abs(b.xy-.5); float m=max(e.x,e.y); return m<.49?min(s,mix(SH(sD,b),1.,smoothstep(.42,.49,m))):s; }
+vec3 env(vec3 r, float ro){ vec2 u=vec2(atan(r.z,r.x)*.15915494+.5,asin(clamp(r.y,-1.,1.))*.31830989+.5); return textureLod(tEnv,u,ro*6.5).rgb; }
+vec3 fog(vec3 c, vec3 w){ vec3 d=w-eye; float l=length(d); d/=l; float t=d.y*fogP.z, od=fogP.x*l+fogP.y*exp(-max(eye.y,0.)*fogP.z)*(abs(t)>1e-4?(1.-exp(-l*t))/t:l), s=max(dot(d,sunD),0.); s*=s; s*=s*s; float a=s*.55; s*=s; return mix(c,fogC+fogS*(a+s*s*s*.8),(1.-exp(-od))*fogP.w); }
+vec3 shade(vec3 alb, vec3 N0, vec3 N, float ro, float mt, vec3 E, vec3 w, float em){
+  vec3 V=normalize(eye-w), F0=mix(vec3(.04),alb,mt), dc=alb*(1.-mt), c=dc*E; float nv=max(dot(N,V),.02), a=max(ro*ro,.012), a2=a*a, fr=1.-nv; fr*=fr*fr*fr*fr; vec3 Fe=F0+(max(vec3(1.-ro),F0)-F0)*fr;
+  if(ro<.5||mt>.1){ float occ=min(1.,lum(E)/eSky); c+=env(reflect(-V,N),ro)*envK*Fe*(occ*(1.-ro*.35)); } else c+=E*Fe*.7;
+  float nl=dot(N,sunD), g0=dot(N0,sunD); if(nl>0.&&g0>-.05){ float s=shadow(w,N0,max(g0,0.))*smoothstep(-.05,.12,g0); if(s>0.){ vec3 H=normalize(V+sunD); float nh=max(dot(N,H),0.), vh=max(dot(V,H),.32), d=nh*nh*(a2-1.)+1.; c+=sunC*nl*s*(dc+F0*min(a2/(4.*d*d*vh*vh*(ro+.5)),40.)); } }
+  for(int i=0;i<NL;i++){ if(plP[i].w<=0.) continue;
+  #ifdef VIEWMODEL
+    if(plD[i].w>-1.) continue;
+  #endif
+    vec3 l=plP[i].xyz-w; float d2=dot(l,l), r=plP[i].w; if(d2>r*r) continue; l*=inversesqrt(d2); float at=1.-d2/(r*r); at*=at/(d2+.12); if(plD[i].w>-1.) at*=smoothstep(plD[i].w,mix(plD[i].w,1.,.45),dot(-l,plD[i].xyz)); c+=plC[i]*(at*max(dot(N,l),0.))*(dc+F0*.5); }
+  return c+alb*em; }
+#else
+float shadow(vec3 w, vec3 n, float nl){
   vec3 q=w+n*(.018+.05*(1.-nl)); vec4 a=mS*vec4(q,1.); vec3 p=a.xyz; float s=0.;
   #ifdef SOFT
     vec2 o=shPx*1.15; float r=ign(gl_FragCoord.xy)*6.283; vec2 c=vec2(cos(r),sin(r)); mat2 R=mat2(c.x,c.y,-c.y,c.x);
@@ -121,7 +141,8 @@ vec3 shade(vec3 alb, vec3 N0, vec3 N, float ro, float mt, vec3 E, vec3 w, float 
     if(plD[i].w>-1.) continue;
   #endif
     vec3 l=plP[i].xyz-w; float d2=dot(l,l), r=plP[i].w; if(d2>r*r) continue; l/=sqrt(d2); float at=pow(1.-min(d2/(r*r),1.),2.)/(d2+.12), nl2=max(dot(N,l),0.); if(plD[i].w>-1.) at*=smoothstep(plD[i].w,mix(plD[i].w,1.,.45),dot(-l,plD[i].xyz)); vec3 H=normalize(V+l); float nh=max(dot(N,H),0.), d=nh*nh*(a2-1.)+1.; c+=plC[i]*at*nl2*(dc+F0*min(a2/(d*d)*.25,12.)); }
-  return c+alb*em; }`;
+  return c+alb*em; }
+#endif`;
 
 const FRAG = `
 uniform sampler2D tA, tN; uniform vec3 tint; uniform float emis, nK, roK, gloss, hurt, mtl;
@@ -167,7 +188,11 @@ void main(){
   #endif
   vec3 N0=normalize(vN+vec3(0.,1e-4,0.)); if(!gl_FrontFacing) N0=-N0; vec3 N=N0; vec2 xy=(nr.rg*2.-1.)*nK;
   #ifndef FLATN
+  #ifdef LITE
+  vec3 p1=dFdx(vW), p2=dFdy(vW), fv=vW-eye; vec2 u1=dFdx(vU), u2=dFdy(vU); if(dot(fv,fv)<700.) { vec3 a=cross(p2,N0), b=cross(N0,p1), T=a*u1.x+b*u2.x, B=a*u1.y+b*u2.y; float m=max(dot(T,T),dot(B,B)); if(m>0.){ float s=inversesqrt(m); N=normalize(T*s*xy.x+B*s*xy.y+N0*sqrt(max(1.-dot(xy,xy),.05))); } }
+  #else
   { vec3 p1=dFdx(vW), p2=dFdy(vW); vec2 u1=dFdx(vU), u2=dFdy(vU); vec3 a=cross(p2,N0), b=cross(N0,p1), T=a*u1.x+b*u2.x, B=a*u1.y+b*u2.y; float m=max(dot(T,T),dot(B,B)); if(m>0.){ float s=inversesqrt(m); N=normalize(T*s*xy.x+B*s*xy.y+N0*sqrt(max(1.-dot(xy,xy),.05))); } }
+  #endif
   #endif
   float ro=clamp(nr.b*roK+(1.-roK)*.0,.06,1.);
   #ifdef LM
@@ -216,13 +241,13 @@ export class Gfx {
       sS: { value: this.rtS.depthTexture }, sD: { value: this.rtD.depthTexture }, mS: { value: new THREE.Matrix4() }, mD: { value: new THREE.Matrix4() }, sunD: { value: V3(0, 1, 0) }, sunC: { value: V3(1, 1, 1) }, eye: { value: V3() }, tEnv: { value: this.tEnv.texture }, envK: { value: 1 }, eSky: { value: .5 },
       shPx: { value: new THREE.Vector2(1 / S, 1 / S) }, plP: { value: z4() }, plC: { value: [0, 1, 2, 3].map(() => V3()) }, plD: { value: z4() }, fogC: { value: V3(.8, .78, .7) }, fogS: { value: V3() }, fogP: { value: new THREE.Vector4(.0016, .004, .08, 1) }, lg: { value: new THREE.Vector2(-9, 3) }, eK: { value: 1 }, tLM: { value: null }, vmP: { value: this.vmP }, time: { value: 0 },
     };
-    this.lights = []; this.flat = this.px([128, 128, 200, 255]); this.white = this.px([255, 255, 255, 255], true); this.depthMat = {};
+    this.lights = []; this.batches = []; this.flat = this.px([128, 128, 200, 255]); this.white = this.px([255, 255, 255, 255], true); this.depthMat = {};
     this.quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); this.quad.frustumCulled = false; this.qs = new THREE.Scene(); this.qs.add(this.quad); this.buildPost();
   }
   px(c, srgb) { const t = new THREE.DataTexture(new Uint8Array(c), 1, 1); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true; return t; }
   // -------- material factory: d = list of feature flags, u = own uniforms --------
   mat(d = {}, u = {}, o = {}) {
-    const def = { ...d, DSH: this.T.dsh + '.', NL: this.tier === 'low' || this.tier === 'basic' ? 2 : 4 }; if (this.d3d) def.D3D = 1; if (this.T.soft) def.SOFT = 1; let frag = FRAG.replace('tintA', 'opac').replace('uniform float emis,', 'uniform float opac, emis,'); if (d.GLASS) frag = GLASSF;
+    const def = { ...d, DSH: this.T.dsh + '.', NL: this.tier === 'low' || this.tier === 'basic' ? 2 : 4 }; if (this.d3d) def.D3D = 1; if (this.T.lite) def.LITE = 1; else if (this.T.soft) def.SOFT = 1; let frag = FRAG.replace('tintA', 'opac').replace('uniform float emis,', 'uniform float opac, emis,'); if (d.GLASS) frag = GLASSF;
     const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: def, vertexShader: COMMON + VERT.replace('in vec3 position; in vec3 normal; in vec2 uv;\nuniform mat4 modelMatrix, viewMatrix, projectionMatrix;', '').replace('in vec4 color;', d.TINT ? 'in vec4 color;' : ''), fragmentShader: COMMON + LIGHT + frag,
       uniforms: { ...this.U, tA: { value: this.white }, tN: { value: this.flat }, tint: { value: V3(1, 1, 1) }, emis: { value: 0 }, nK: { value: 1 }, roK: { value: 1 }, gloss: { value: 0 }, hurt: { value: 0 }, opac: { value: 1 }, op: { value: .4 }, occ: { value: 1 }, mtl: { value: 0 }, ...u }, forceSinglePass: true, ...o });
     return m;
@@ -254,8 +279,8 @@ export class Gfx {
     const sun = this.U.sunD.value, c = box.getCenter(V3()); this.fit(this.camS, c, sun, 10, 10, 160); const v = this.camS.matrixWorldInverse, b = new THREE.Box3(), p = V3(); for (let i = 0; i < 8; i++) { p.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(v); b.expandByPoint(p); }
     const m = this.camS; m.left = b.min.x; m.right = b.max.x; m.bottom = b.min.y; m.top = b.max.y; m.near = max(.5, -b.max.z - 40); m.far = -b.min.z + 4; m.updateProjectionMatrix(); this.U.mS.value.copy(Gfx.bias).multiply(m.projectionMatrix).multiply(m.matrixWorldInverse); this.U.shPx.value.set(1 / this.rtS.width * 1.2, 1 / this.rtS.height * 1.2);
     const s = new THREE.Scene(), all = meshes.map(o => [o, o.parent, o.frustumCulled]); s.overrideMaterial = this.sMat ||= this.castMat(false); s.matrixWorldAutoUpdate = false; this.r.setRenderTarget(this.rtS); this.r.clear();
-    for (let k = 0; k < all.length; k += 16) { // sixteen pieces at a time: this is also when their geometry travels to the graphics chip
-      const part = all.slice(k, k + 16); for (const [o] of part) { o.updateMatrixWorld(true); s.children.push(o); o.frustumCulled = false; } this.r.setRenderTarget(this.rtS); this.r.render(s, m); for (const [o, p, f] of part) { o.parent = p; o.frustumCulled = f; } s.children.length = 0; this.r.setRenderTarget(null); cb?.(min(1, (k + 16) / all.length)); await this.settle(); }
+    for (const o of meshes) o.show?.(); for (let k = 0; k < all.length; k += 4) { // four at a time: this is also when their geometry travels to the graphics chip
+      const part = all.slice(k, k + 4); for (const [o] of part) { o.updateMatrixWorld(true); s.children.push(o); o.frustumCulled = false; } this.r.setRenderTarget(this.rtS); this.r.render(s, m); for (const [o, p, f] of part) { o.parent = p; o.frustumCulled = f; } s.children.length = 0; this.r.setRenderTarget(null); cb?.(min(1, (k + 4) / all.length)); await this.settle(); }
   }
   dynShadow(center) {   // people, doors: follows the player in whole-texel steps
     const sun = this.U.sunD.value, h = 17, c = this.camD; this.fit(c, V3(0, 0, 0), sun, h, h, 60); const q = center.clone().applyMatrix4(c.matrixWorldInverse), t = 2 * h / this.T.dsh; q.x = Math.round(q.x / t) * t; q.y = Math.round(q.y / t) * t; q.applyMatrix4(c.matrixWorld); this.fit(c, q.sub(sun.clone().multiplyScalar(60)).add(sun.clone().multiplyScalar(60)), sun, h, h, 60);
@@ -265,12 +290,12 @@ export class Gfx {
   async settle() { const gl = this.r.getContext(), f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); for (let i = 0; f && i < 900; i++) { await new Promise(r => setTimeout(r, i < 4 ? 1 : 8)); if (gl.isContextLost()) throw new Error('context lost'); if (gl.clientWaitSync(f, 0, 0) !== gl.TIMEOUT_EXPIRED) break; } if (f) gl.deleteSync(f); }
   async upload(t) { this.r.initTexture(t); await this.settle(); }
   async compile(scenes, cb, mark) {
-    const seen = new Map(), add = (o, s) => { if (o.isPoints || o.isLine) return; for (const m of [o.material].flat()) if (m?.isShaderMaterial) { const k = m.vertexShader.length + '|' + m.fragmentShader.length + '|' + JSON.stringify(m.defines) + m.side + m.transparent; if (!seen.has(k)) seen.set(k, [m, o, s]); } };
-    for (const s of scenes) s.traverse(o => add(o, s)); for (const m of [...Object.values(this.P), this.skyM, this.sMat ||= this.castMat(false)]) add({ material: m }, this.qs); const L = [...seen.values()]; let n = 0;
-    const r = this.r, tiny = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), sc = new THREE.Scene(), dot = new THREE.Mesh(this.quad.geometry); dot.frustumCulled = false; sc.add(dot); for (const t of [this.rtS, this.rtD]) { r.setRenderTarget(t); r.clear(); }
+    const seen = new Map(), add = (o, s) => { if (o.isPoints || o.isLine) return; for (const m of [o.material].flat()) if (m?.isShaderMaterial) { const k = m.vertexShader.length + '|' + m.fragmentShader.length + '|' + JSON.stringify(m.defines) + m.side + m.transparent + !!o.isBatchedMesh; if (!seen.has(k)) seen.set(k, [m, o, s]); } };
+    for (const s of scenes) s.traverse(o => add(o, s)); for (const m of [...Object.values(this.P), this.skyM]) add({ material: m }, this.qs); add({ material: this.sMat ||= this.castMat(false), isBatchedMesh: true }, this.qs); const L = [...seen.values()]; let n = 0;
+    const r = this.r, tiny = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), sc = new THREE.Scene(), dot = new THREE.Mesh(this.quad.geometry); dot.frustumCulled = false; const dots = new Batch(this.quad.geometry, dot.material, [{ i0: 0, n: 6 }]); for (const t of [this.rtS, this.rtD]) { r.setRenderTarget(t); r.clear(); }
     for (let i = 0; i < L.length; i += 3) { // first the browser's part of the work, then one tiny draw each, which is when the driver does its part
-      const part = L.slice(i, i + 3); mark?.(`shaders ${i + 1}-${i + part.length} of ${L.length}: ${part.map(([m]) => m.name || Object.keys(m.defines || {}).filter(k => !/^(DSH|NL|D3D|SOFT)$/.test(k)).join('+') || 'plain').join(', ')}`); await Promise.all(part.map(([m, o, s]) => { const h = o.isObject3D ? o : new THREE.Mesh(this.quad.geometry, m), old = h.material; h.material = m; const p = r.compileAsync(h, this.cam, s.isScene ? s : this.qs); h.material = old; return p; }));
-      r.setRenderTarget(tiny); for (const [m] of part) { dot.material = m; r.render(sc, this.cam); } r.setRenderTarget(null); n = min(L.length, i + 3); cb?.(n / L.length); await this.settle();
+      const part = L.slice(i, i + 3); mark?.(`shaders ${i + 1}-${i + part.length} of ${L.length}: ${part.map(([m]) => m.name || Object.keys(m.defines || {}).filter(k => !/^(DSH|NL|D3D|SOFT)$/.test(k)).join('+') || 'plain').join(', ')}`); await Promise.all(part.map(([m, o, s]) => { const h = o.isObject3D ? o : o.isBatchedMesh ? new Batch(this.quad.geometry, m, [{ i0: 0, n: 6 }]) : new THREE.Mesh(this.quad.geometry, m), old = h.material; h.material = m; const p = r.compileAsync(h, this.cam, s.isScene ? s : this.qs); h.material = old; return p; }));
+      r.setRenderTarget(tiny); for (const [m, o] of part) { const d = o.isBatchedMesh ? dots : dot; d.material = m; sc.children[0] = d; r.render(sc, this.cam); } r.setRenderTarget(null); n = min(L.length, i + 3); cb?.(n / L.length); await this.settle();
     } tiny.dispose(); return L.length;
   }
   pass(m, rt) { this.quad.material = m; this.r.setRenderTarget(rt); this.r.render(this.qs, this.quadCam); }
@@ -318,7 +343,7 @@ export class Gfx {
   resize(w, h) {
     const T = this.T, s = min(window.devicePixelRatio || 1, 2) * T.px * this.scale, cap = { ultra: 2560, high: 1920, medium: 1440, basic: 1280, low: 960 }[this.tier]; let W = Math.round(w * s), H = Math.round(h * s); if (W > cap) { H = Math.round(H * cap / W); W = cap; } W = max(320, W); H = max(180, H);
     this.r.setPixelRatio(1); this.r.setSize(W, H, false); this.w = W; this.h = H; this.cam.aspect = W / H; this.aspect = W / H;
-    [this.rt, ...(this.mips || []), this.rtA, this.rtA2, this.rtV, this.rtV2].forEach(x => x?.dispose()); const hf = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
+    [this.rt, ...(this.mips || []), this.rtA, this.rtA2, this.rtV, this.rtV2].forEach(x => x?.dispose()); const hf = { ...(T.lite ? { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat } : { type: THREE.HalfFloatType, format: THREE.RGBAFormat }), depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
     const d = new THREE.DepthTexture(W, H, THREE.UnsignedIntType); d.minFilter = d.magFilter = THREE.NearestFilter; this.rt = new THREE.WebGLRenderTarget(W, H, { ...hf, depthBuffer: true, depthTexture: d, samples: T.ms });
     this.mips = []; let a = W, b = H; for (let i = 0; i < 6; i++) { a = max(2, a >> 1); b = max(2, b >> 1); this.mips.push(new THREE.WebGLRenderTarget(a, b, hf)); }
     const hw = W >> 1, hh = H >> 1; if (T.ao) { this.rtA = new THREE.WebGLRenderTarget(hw, hh, hf); this.rtA2 = new THREE.WebGLRenderTarget(hw, hh, hf); } if (T.vol) { const k = this.tier === 'medium' ? 3 : 2; this.rtV = new THREE.WebGLRenderTarget(W / k | 0, H / k | 0, hf); this.rtV2 = new THREE.WebGLRenderTarget(W / k | 0, H / k | 0, hf); }
@@ -332,7 +357,8 @@ export class Gfx {
     const r = this.r, c = this.cam, P = this.P, U = this.U, T = this.T; this.t += dt; U.time.value = this.t % 997; r.info.reset(); c.updateMatrixWorld(true); c.updateProjectionMatrix(); U.eye.value.setFromMatrixPosition(c.matrixWorld);
     const f = 1 / Math.tan(this.vmFov * Math.PI / 360); this.vmP.set(f / this.aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, -(8 + .012) / (8 - .012), -2 * 8 * .012 / (8 - .012), 0, 0, -1, 0); this.updateLights(dt);
     const vp = (this._vp ||= new THREE.Matrix4()).multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse).invert(); this.skyM.uniforms.iVP.value.copy(vp);
-    this.dynShadow(this._dc ||= V3()); 
+    this.dynShadow(this._dc ||= V3());
+    const F0 = this.eyeF ||= new THREE.Frustum(); F0.setFromProjectionMatrix((this._pv ||= new THREE.Matrix4()).multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse)); for (const b of this.batches) b.show(q => F0.intersectsBox(q.box));
     r.setRenderTarget(this.rt); r.clear(); r.render(this.scene, c); r.render(this.vm, c); r.render(this.trans, c); if (st.stats) this.stats = { calls: r.info.render.calls, tris: r.info.render.triangles };
     const tx = this.rt.texture, D = this.rt.depthTexture, F = P.final.uniforms;
     // bloom chain
