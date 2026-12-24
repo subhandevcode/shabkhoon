@@ -52,7 +52,7 @@ If the game is slow, open Settings and lower Graphics, or add `?q=low` to the en
 | `index.html` | The page: loading screen, menus and HUD layout |
 | `js/` | The game code. `main.js` is the starting point |
 | `data/` | 3D models, animation and baked lighting |
-| `tex/` | Textures |
+| `tex/` | Textures. `tex/half/` is the half-size set that small graphics chips use |
 | `snd/` | Sounds, voices and music |
 
 There is no build step. The files here are exactly what the browser runs.
